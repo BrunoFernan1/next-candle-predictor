@@ -90,7 +90,9 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
   NUNCA usar `mlflow gc` sem `--run-ids`: ele esvazia também a lixeira de runs.
 - Versões no MLflow vêm como int: comparar sempre com `str()`. `search_model_versions`
   não traz aliases (usar `get_registered_model(name).aliases`).
-- App ao vivo: `scripts\start_app.bat` → http://localhost:8000 (MT5 aberto). MLflow é
+- App ao vivo: atalho "Next Candle" na Área de Trabalho → `scripts\open_app.bat` (sobe o app se
+  preciso e abre o navegador; checagens em 127.0.0.1 porque "localhost" tenta IPv6 primeiro)
+  ou `scripts\start_app.bat` → http://localhost:8000 (MT5 aberto). MLflow é
   opcional: o app usa a cópia local do champion em `data/live_model/` (baixada quando o
   MLflow está ligado; troca de champion vale ao reiniciar o app). Previsões ao vivo vão para
   `predictions_ger40_h1` (uma por candle/versão; nunca retroativas). Hora atual do servidor =
