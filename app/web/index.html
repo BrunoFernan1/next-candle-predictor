@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Next Candle · Ger40 H1</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='6' y='9' width='6' height='14' rx='1.5' fill='%233987e5'/><rect x='8.5' y='4' width='1' height='24' fill='%233987e5'/><rect x='20' y='12' width='6' height='10' rx='1.5' fill='%23e66767'/><rect x='22.5' y='7' width='1' height='20' fill='%23e66767'/></svg>">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="6" y="9" width="6" height="14" rx="1.5" class="up-fill"/><rect x="8.5" y="4" width="1" height="24" class="up-fill"/>
+        <rect x="20" y="12" width="6" height="10" rx="1.5" class="down-fill"/><rect x="22.5" y="7" width="1" height="20" class="down-fill"/>
+      </svg>
+      <div>
+        <div class="brand-name">Next Candle</div>
+        <div class="brand-sub"><span id="symbol">Ger40</span> · <span id="timeframe">H1</span> · somente leitura</div>
+      </div>
+    </div>
+    <div class="chips" role="status" aria-live="polite">
+      <span class="chip" id="chip-app"><span class="dot"></span><span class="chip-label">App</span><span class="chip-value">conectando…</span></span>
+      <span class="chip" id="chip-mt5"><span class="dot"></span><span class="chip-label">MT5</span><span class="chip-value">—</span></span>
+      <span class="chip" id="chip-market"><span class="dot"></span><span class="chip-label">Mercado</span><span class="chip-value">—</span></span>
+      <span class="chip" id="chip-model"><span class="dot"></span><span class="chip-label">Modelo</span><span class="chip-value">—</span></span>
+    </div>
+    <div class="clock" title="Horário do servidor MT5 (Europe/Berlin), o mesmo exibido no gráfico do MT5">
+      <span class="clock-label">Servidor</span><span id="clock" class="tabular">--:--:--</span>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden>
+    <svg class="banner-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 21h20L12 3Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v5M12 18v.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    <div><strong>Modelo sem vantagem comprovada.</strong> <span id="banner-text"></span></div>
+  </div>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" role="tab" aria-selected="true">Gráfico</button>
+    <button class="tab" role="tab" aria-selected="false" disabled title="Chega na Fase 6">Desempenho <span class="soon">em breve</span></button>
+  </nav>
+
+  <main class="layout">
+    <section class="card chart-card">
+      <div class="chart-head">
+        <div class="readout" id="readout">
+          <span class="readout-time tabular" id="ro-time">—</span>
+          <span class="ro"><em>A</em><b class="tabular" id="ro-o">—</b></span>
+          <span class="ro"><em>Máx</em><b class="tabular" id="ro-h">—</b></span>
+          <span class="ro"><em>Mín</em><b class="tabular" id="ro-l">—</b></span>
+          <span class="ro"><em>F</em><b class="tabular" id="ro-c">—</b></span>
+          <span class="ro"><em>Var</em><b class="tabular" id="ro-chg">—</b></span>
+          <span class="ro"><em>Ticks</em><b class="tabular" id="ro-v">—</b></span>
+        </div>
+        <div class="legend" aria-label="Legenda dos marcadores">
+          <span><i class="lg-arrow up">▲</i>prev. alta</span>
+          <span><i class="lg-arrow down">▼</i>prev. baixa</span>
+          <span><i class="lg-status good">✓</i>acerto</span>
+          <span><i class="lg-status bad">✗</i>erro</span>
+          <span><i class="lg-status pending">●</i>pendente</span>
+        </div>
+      </div>
+      <div id="ro-pred" class="ro-pred" hidden></div>
+      <div id="chart" class="chart" aria-label="Gráfico de candles do Ger40 H1"></div>
+      <div class="chart-foot">Marcadores só nas previsões entre as <b>10% mais confiantes</b>. Horário do servidor (Berlim), igual ao MT5.</div>
+    </section>
+
+    <aside class="side">
+      <section class="card">
+        <div class="card-head">
+          <h2>Previsão atual</h2>
+          <span class="card-sub" id="pred-sub">—</span>
+        </div>
+        <div id="pred-body"></div>
+        <p class="hint">Probabilidade de o <b>fechamento</b> daqui a <i>n</i> candles ficar <b>acima</b> do fechamento do candle de referência.</p>
+      </section>
+
+      <section class="card grow">
+        <div class="card-head">
+          <h2>Últimas previsões</h2>
+          <span class="card-sub" id="hist-sub">ao vivo</span>
+        </div>
+        <div class="table-wrap">
+          <table class="hist">
+            <thead><tr><th>Candle</th><th>+1</th><th>+2</th><th>+3</th></tr></thead>
+            <tbody id="hist-body"><tr><td colspan="4" class="empty">Nenhuma previsão registrada ainda.</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <script src="/static/vendor/lightweight-charts.standalone.production.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

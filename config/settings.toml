@@ -6,6 +6,7 @@ symbol = "Ger40"
 timeframe = "H1"
 train_start = "2019-01-22"   # antes disso a sessão era 08–21h (incompatível)
 point = 0.01                 # symbol_info.point do Ger40 (spread vem em points)
+server_timezone = "Europe/Berlin"  # relógio do servidor MT5 (verificado pelos picos de tick_volume)
 
 [features]
 count_windows = [3, 5, 10]     # janelas (em candles) das contagens de padrões
@@ -56,6 +57,12 @@ significance_level = 0.05
 
 [live]
 poll_seconds = 5
+port = 8000                    # app em http://localhost:8000 (só nesta máquina)
+features_lookback = 60         # candles passados usados nas features ao vivo (validado na Fase 2)
+chart_candles = 500            # candles carregados no gráfico ao abrir (~5 semanas de H1)
+stale_tick_seconds = 120       # sem tick novo por esse tempo -> "sem negociação"
+max_prediction_delay_hours = 1 # candle fechado detectado depois disso não recebe previsão (sem retroativas)
+model_cache_dir = "data/live_model"
 
 [mlflow]
 # URI vem da variável de ambiente MLFLOW_TRACKING_URI (ver .env.example)

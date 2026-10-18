@@ -20,6 +20,8 @@ matplotlib==3.10.9
 # App ao vivo
 fastapi==0.136.3
 uvicorn==0.48.0
+websockets==17.2     # suporte a WebSocket no uvicorn
 
 # Testes
 pytest==9.1.1
+httpx==0.28.1        # cliente de testes do FastAPI

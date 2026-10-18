@@ -1,6 +1,6 @@
 """Acesso SOMENTE LEITURA ao MetaTrader5.
 
-Usa apenas initialize/shutdown, terminal_info, symbol_select e copy_rates_from_pos.
+Usa apenas initialize/shutdown, terminal_info, symbol_select, symbol_info_tick e copy_rates_from_pos.
 Nenhuma função de negociação (order_send, order_check, ...) pode ser usada neste projeto.
 """
 from contextlib import contextmanager
@@ -33,6 +33,24 @@ def max_closed_candles() -> int:
     count precisa ser < maxbars, e a posição 0 (candle em formação) é pulada.
     """
     return mt5.terminal_info().maxbars - 2
+
+
+def fetch_recent_candles(symbol: str, timeframe: str, count: int) -> pd.DataFrame:
+    """Os `count` candles mais recentes INCLUINDO o candle em formação (última linha)."""
+    if not mt5.symbol_select(symbol, True):
+        raise RuntimeError(f"Símbolo {symbol} não encontrado/selecionável no MT5: {mt5.last_error()}")
+    rates = mt5.copy_rates_from_pos(symbol, TIMEFRAMES[timeframe], 0, count)
+    if rates is None or len(rates) == 0:
+        raise RuntimeError(f"copy_rates_from_pos falhou para {symbol} {timeframe}: {mt5.last_error()}")
+    df = pd.DataFrame(rates)
+    df["datetime"] = pd.to_datetime(df["time"], unit="s")
+    return df[RATE_COLUMNS]
+
+
+def last_tick_time(symbol: str) -> pd.Timestamp | None:
+    """Horário (do servidor) do último tick recebido para o símbolo."""
+    tick = mt5.symbol_info_tick(symbol)
+    return pd.to_datetime(tick.time, unit="s") if tick is not None else None
 
 
 def fetch_closed_candles(symbol: str, timeframe: str, count: int) -> pd.DataFrame:

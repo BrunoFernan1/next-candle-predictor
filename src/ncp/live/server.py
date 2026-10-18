@@ -1,0 +1,140 @@
+"""App ao vivo: FastAPI + WebSocket. Rode com scripts\\start_app.bat (http://localhost:8000)."""
+import asyncio
+import math
+from contextlib import asynccontextmanager
+
+import pandas as pd
+import sqlalchemy
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from ncp.config import PROJECT_ROOT, get_settings
+from ncp.data import bronze
+from ncp.live import predictions
+from ncp.live.feed import LiveFeed, candle_dict
+from ncp.live.model_loader import LiveModel, load_champion
+
+WEB_DIR = PROJECT_ROOT / "app" / "web"
+
+
+class Hub:
+    """Repassa eventos da thread do MT5 para todos os navegadores conectados."""
+
+    def __init__(self):
+        self.clients: set[WebSocket] = set()
+        self.queue: asyncio.Queue = asyncio.Queue()
+
+    async def pump(self) -> None:
+        while True:
+            msg = await self.queue.get()
+            for ws in list(self.clients):
+                try:
+                    await ws.send_json(msg)
+                except Exception:
+                    self.clients.discard(ws)
+
+
+def _clean(v):
+    return None if isinstance(v, float) and math.isnan(v) else v
+
+
+def model_info(model: LiveModel | None, error: str | None) -> dict:
+    if model is None:
+        return {"ok": False, "error": error}
+    return {"ok": True, "version": model.version, "source": model.source, "proven_edge": model.proven_edge,
+            "trained_until": model.trained_until, "warnings": model.warnings}
+
+
+def create_app(start_feed: bool = True, model: LiveModel | None = None,
+               engine: sqlalchemy.Engine | None = None) -> FastAPI:
+    settings = get_settings()
+    symbol, tf = settings["market"]["symbol"], settings["market"]["timeframe"]
+    horizons = settings["target"]["horizons"]
+    engine = engine or bronze.get_engine()
+    bronze_table = bronze.bronze_table(symbol, tf)
+    pred_table = predictions.predictions_table(symbol, tf)
+    hub = Hub()
+    holder: dict = {}
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        loop = asyncio.get_running_loop()
+        live_model, error = model, None
+        if live_model is None and start_feed:
+            try:
+                live_model = load_champion()
+            except Exception as e:
+                error = str(e)
+        feed = LiveFeed(live_model, lambda m: loop.call_soon_threadsafe(hub.queue.put_nowait, m), engine=engine)
+        feed.state.model = model_info(live_model, error)
+        holder["feed"] = feed
+        pump = asyncio.create_task(hub.pump())
+        if start_feed:
+            feed.start()
+        yield
+        feed.stop()
+        pump.cancel()
+
+    app = FastAPI(title="Next Candle Predictor", lifespan=lifespan)
+    app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+
+    @app.get("/")
+    def index():
+        return FileResponse(WEB_DIR / "index.html")
+
+    @app.get("/api/meta")
+    def meta():
+        return {"symbol": symbol, "timeframe": tf, "horizons": horizons,
+                "coverage_bands": settings["report"]["coverage_bands"],
+                "poll_seconds": settings["live"]["poll_seconds"], "timezone": settings["market"]["server_timezone"]}
+
+    @app.get("/api/status")
+    def status():
+        return holder["feed"].state.to_dict()
+
+    @app.get("/api/candles")
+    def candles(limit: int = settings["live"]["chart_candles"]):
+        df = pd.read_sql(f"SELECT * FROM {bronze_table} ORDER BY datetime DESC LIMIT :n", engine,
+                         params={"n": int(limit)}).iloc[::-1]
+        out = [candle_dict(r) for _, r in df.iterrows()]
+        forming = holder["feed"].state.forming
+        if forming and (not out or forming["time"] > out[-1]["time"]):
+            out.append(forming)
+        return {"candles": out, "forming_time": forming["time"] if forming else None}
+
+    @app.get("/api/predictions")
+    def get_predictions(limit: int = 300):
+        df = predictions.read_predictions(engine, pred_table, limit)
+        rows = []
+        for r in df.to_dict("records"):
+            rows.append({
+                "candle_datetime": r["candle_datetime"].strftime("%Y-%m-%d %H:%M:%S"),
+                "created_at": r["created_at"], "model_version": r["model_version"], "close": r["close"],
+                "horizons": [{"n": n, "prob_up": r[f"prob_up_{n}"], "band": _clean(r[f"band_{n}"]),
+                              "outcome": _clean(r[f"outcome_{n}"]), "status": r[f"status_{n}"]} for n in horizons],
+            })
+        return {"predictions": rows}
+
+    @app.websocket("/ws")
+    async def ws(websocket: WebSocket):
+        await websocket.accept()
+        hub.clients.add(websocket)
+        await websocket.send_json({"type": "status", "status": holder["feed"].state.to_dict()})
+        try:
+            while True:
+                await websocket.receive_text()
+        except WebSocketDisconnect:
+            hub.clients.discard(websocket)
+
+    app.state.holder = holder
+    return app
+
+
+def main() -> None:
+    import uvicorn
+    uvicorn.run(create_app(), host="127.0.0.1", port=get_settings()["live"]["port"], log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

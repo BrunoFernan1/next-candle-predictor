@@ -90,6 +90,13 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
   NUNCA usar `mlflow gc` sem `--run-ids`: ele esvazia também a lixeira de runs.
 - Versões no MLflow vêm como int: comparar sempre com `str()`. `search_model_versions`
   não traz aliases (usar `get_registered_model(name).aliases`).
+- App ao vivo: `scripts\start_app.bat` → http://localhost:8000 (MT5 aberto). MLflow é
+  opcional: o app usa a cópia local do champion em `data/live_model/` (baixada quando o
+  MLflow está ligado; troca de champion vale ao reiniciar o app). Previsões ao vivo vão para
+  `predictions_ger40_h1` (uma por candle/versão; nunca retroativas). Hora atual do servidor =
+  relógio do PC em `market.server_timezone`. Front-end em `app/web/` (tema escuro, alta azul /
+  baixa vermelho, validado com a skill dataviz); Lightweight Charts 5.2.1 em `app/web/vendor/`.
+- uvicorn precisa do pacote `websockets` para o WebSocket (o TestClient não detecta a falta).
 - Holdout é fixo a partir de 2026-04-01 (`validation.holdout_start`); nunca mover.
 - Dados após 2026-10-16 (fim do holdout) servem para a avaliação ao vivo.
 - Git: commits anteriores a e9a4d79 ainda versionam `database.db`; fazer checkout deles
