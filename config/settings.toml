@@ -5,6 +5,7 @@
 symbol = "Ger40"
 timeframe = "H1"
 train_start = "2019-01-22"   # antes disso a sessão era 08–21h (incompatível)
+point = 0.01                 # symbol_info.point do Ger40 (spread vem em points)
 
 [features]
 count_windows = [3, 5, 10]     # janelas (em candles) das contagens de padrões
@@ -23,21 +24,42 @@ incremental_candles = 1000   # candles fechados lidos na atualização increment
 
 [validation]
 walk_forward_step_months = 1
+walk_forward_start = "2021-01"   # 1º mês de teste (>= 2 anos de treino no 1º fold)
 purge_candles = 3
-holdout_months = 6
+holdout_start = "2026-04-01"     # holdout FIXO (~6 meses na decisão); nunca mover
 
 [weighting]
 include_unweighted = true
 half_life_months = [6, 12, 24, 48]
+sliding_window_months = [6, 12, 24, 48]
+
+[models.random_forest]           # parâmetros do script antigo do usuário (train_highCloseNext1.py)
+criterion = "entropy"
+n_estimators = 200
+max_depth = 10
+min_samples_split = 2
+min_samples_leaf = 10
+random_state = 42
+
+[models.retention]
+keep_ex_champions = 2           # ex-champions mantidos para voltar atrás (~2 meses)
+
+[models.lightgbm]                # padrões da biblioteca; só fixa semente e silencia logs
+random_state = 42
+verbose = -1
 
 [report]
 coverage_bands = [0.10, 0.20, 0.30]   # fração dos candles mais confiantes (|p - 0.5|)
+calibration_bins = 10
+bootstrap_resamples = 1000            # bootstrap por blocos de 1 semana
+significance_level = 0.05
 
 [live]
 poll_seconds = 5
 
 [mlflow]
 # URI vem da variável de ambiente MLFLOW_TRACKING_URI (ver .env.example)
+experiment_name = "ger40_h1_baselines"
 registered_model_name = "ger40_h1_direction"
 champion_alias = "champion"
 challenger_alias = "challenger"

@@ -10,3 +10,4 @@ temp/
 
 data/**/*.db
 infra/mlflow/
+data/walk_forward/

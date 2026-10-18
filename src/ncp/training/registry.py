@@ -1,0 +1,180 @@
+"""Promoção de modelos e retenção de armazenamento no MLflow Model Registry.
+
+Política (aprovada em 2026-10-18): ficam o champion, o challenger, os N últimos ex-champions
+(models.retention.keep_ex_champions) e versões com a tag manter=true. As demais versões são
+removidas do registry e seus ARQUIVOS DE MODELO apagados do disco. As runs (métricas, tabelas,
+gráficos) são preservadas. Não usa `mlflow gc` geral: ele esvaziaria também a lixeira de runs.
+
+Uso (MLflow rodando):
+  python -m ncp.training.registry promote <versão>
+  python -m ncp.training.registry cleanup            # só simula
+  python -m ncp.training.registry cleanup --apply    # executa
+"""
+import argparse
+import json
+import shutil
+from datetime import datetime
+from pathlib import Path
+
+import mlflow
+import pandas as pd
+from mlflow import MlflowClient
+from mlflow.utils.file_utils import local_file_uri_to_path
+
+from ncp.config import PROJECT_ROOT, get_settings
+
+ARTIFACTS_ROOT = PROJECT_ROOT / "infra" / "mlflow" / "artifacts"
+CACHE_DIR = PROJECT_ROOT / "data" / "walk_forward"
+EX_CHAMPION_TAG = "ex_champion"
+CHAMPION_SINCE_TAG = "champion_desde"
+PIN_TAG = "manter"
+
+
+# ---------------------------------------------------------------- caminhos e tamanhos
+def logged_model_id(mv) -> str | None:
+    return mv.source.split("models:/", 1)[1] if mv.source and mv.source.startswith("models:/") else None
+
+
+def model_dir(client: MlflowClient, model_id: str, artifacts_root: Path) -> Path | None:
+    """Pasta local do modelo (…/models/<model_id>), somente se estiver dentro de artifacts_root."""
+    location = client.get_logged_model(model_id).artifact_location
+    if location.startswith("mlflow-artifacts:/"):
+        path = artifacts_root / location.removeprefix("mlflow-artifacts:/").lstrip("/")
+    else:
+        path = Path(local_file_uri_to_path(location))
+    folder = path.parent if path.name == "artifacts" else path
+    folder, root = folder.resolve(), artifacts_root.resolve()
+    if folder.name != model_id or root not in folder.parents:
+        return None
+    return folder
+
+
+def folder_mb(path: Path | None) -> float:
+    if path is None or not path.exists():
+        return 0.0
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file()) / 1e6
+
+
+# ---------------------------------------------------------------- promoção
+def promote(client: MlflowClient, name: str, version: str, champion: str, challenger: str) -> str:
+    try:
+        old = client.get_model_version_by_alias(name, champion)
+    except Exception:
+        old = None
+    # O MLflow devolve versões como int; aliases/argumentos podem vir como str
+    if old is not None and str(old.version) == str(version):
+        return f"v{version} já é o {champion}."
+    now = datetime.now().isoformat()
+    client.set_registered_model_alias(name, champion, str(version))
+    client.set_model_version_tag(name, str(version), CHAMPION_SINCE_TAG, now)
+    if old is not None:
+        client.set_model_version_tag(name, str(old.version), EX_CHAMPION_TAG, now)
+    if str(client.get_registered_model(name).aliases.get(challenger)) == str(version):
+        client.delete_registered_model_alias(name, challenger)
+    return f"v{version} agora é o {champion}" + (f" (anterior: v{old.version} -> {EX_CHAMPION_TAG})" if old else "")
+
+
+# ---------------------------------------------------------------- retenção
+def plan_cleanup(client: MlflowClient, name: str, keep_ex: int, artifacts_root: Path) -> pd.DataFrame:
+    # search_model_versions NÃO traz aliases: lê do modelo registrado
+    alias_map: dict[str, set] = {}
+    for alias, ver in client.get_registered_model(name).aliases.items():
+        alias_map.setdefault(str(ver), set()).add(alias)
+    versions = client.search_model_versions(f"name = '{name}'")
+    ex = sorted((v for v in versions if EX_CHAMPION_TAG in v.tags and str(v.version) not in alias_map),
+                key=lambda v: v.tags[EX_CHAMPION_TAG], reverse=True)
+    recent_ex = {str(v.version) for v in ex[:keep_ex]}
+
+    rows = []
+    for v in versions:
+        aliases = alias_map.get(str(v.version), set())
+        if aliases:
+            reason = "alias " + ",".join(sorted(aliases))
+        elif v.tags.get(PIN_TAG, "").lower() == "true":
+            reason = f"tag {PIN_TAG}=true"
+        elif str(v.version) in recent_ex:
+            reason = f"um dos {keep_ex} últimos ex-champions"
+        else:
+            reason = None
+        mid = logged_model_id(v)
+        folder = model_dir(client, mid, artifacts_root) if mid else None
+        rows.append({"versao": int(v.version), "acao": "manter" if reason else "apagar",
+                     "motivo": reason or "fora da política", "model_id": mid,
+                     "pasta": str(folder) if folder else None, "mb": round(folder_mb(folder), 3)})
+    return pd.DataFrame(rows).sort_values("versao").reset_index(drop=True) if rows else pd.DataFrame()
+
+
+def apply_cleanup(client: MlflowClient, name: str, plan: pd.DataFrame) -> float:
+    freed = 0.0
+    protected = {str(v) for v in client.get_registered_model(name).aliases.values()}
+    for row in plan[plan["acao"] == "apagar"].itertuples():
+        if str(row.versao) in protected:   # trava: versão com alias nunca é apagada
+            continue
+        client.delete_model_version(name, str(row.versao))
+        if row.model_id:
+            client.delete_logged_model(row.model_id)
+        if row.pasta and Path(row.pasta).exists():
+            shutil.rmtree(row.pasta)
+            freed += row.mb
+    return freed
+
+
+def walk_forward_cache(client: MlflowClient, experiment_name: str) -> tuple[list[Path], float, bool]:
+    """(arquivos .pkl, MB, pode_apagar). Só pode apagar se o holdout desse walk-forward já rodou."""
+    files = sorted(CACHE_DIR.glob("*.pkl"))
+    mb = sum(f.stat().st_size for f in files) / 1e6
+    selection = CACHE_DIR / "selection.json"
+    if not files or not selection.exists():
+        return files, mb, False
+    wf_id = json.loads(selection.read_text(encoding="utf-8"))["walk_forward_run_id"]
+    exp = client.get_experiment_by_name(experiment_name)
+    done = client.search_runs([exp.experiment_id],
+                              f"tags.stage = 'holdout' AND tags.walk_forward_run_id = '{wf_id}'") if exp else []
+    return files, mb, len(done) > 0
+
+
+# ---------------------------------------------------------------- CLI
+def main() -> None:
+    from ncp.training.run_baselines import check_mlflow
+
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("promote")
+    p.add_argument("version")
+    c = sub.add_parser("cleanup")
+    c.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+
+    settings = get_settings()
+    check_mlflow()
+    client = MlflowClient()
+    cfg = settings["mlflow"]
+    name = cfg["registered_model_name"]
+
+    if args.cmd == "promote":
+        print(promote(client, name, args.version, cfg["champion_alias"], cfg["challenger_alias"]))
+        return
+
+    plan = plan_cleanup(client, name, settings["models"]["retention"]["keep_ex_champions"], ARTIFACTS_ROOT)
+    files, cache_mb, cache_ok = walk_forward_cache(client, cfg["experiment_name"])
+    pd.set_option("display.width", 200)
+    print(f"=== Versões de {name} ===")
+    print(plan.drop(columns=["model_id", "pasta"]).to_string(index=False) if len(plan) else "(nenhuma)")
+    to_free = plan.loc[plan["acao"] == "apagar", "mb"].sum() if len(plan) else 0.0
+    print(f"\nModelos a apagar: {(plan['acao'] == 'apagar').sum() if len(plan) else 0} ({to_free:.1f} MB)")
+    print(f"Cache do walk-forward: {len(files)} arquivos ({cache_mb:.1f} MB) -> "
+          f"{'pode apagar (holdout já rodou)' if cache_ok else 'manter (holdout pendente ou sem cache)'}")
+
+    if not args.apply:
+        print("\nSimulação: nada foi apagado. Use --apply para executar.")
+        return
+    freed = apply_cleanup(client, name, plan) if len(plan) else 0.0
+    if cache_ok:
+        for f in files:
+            f.unlink()
+        freed += cache_mb
+    print(f"\nLiberado: {freed:.1f} MB")
+
+
+if __name__ == "__main__":
+    main()

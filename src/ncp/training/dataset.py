@@ -1,0 +1,50 @@
+"""Dataset de treino: features + targets + colunas de avaliação (preço futuro e custo)."""
+import numpy as np
+import pandas as pd
+
+from ncp.config import get_settings
+from ncp.data import bronze
+from ncp.features.build import build_dataset, feature_columns
+from ncp.features.target import target_column
+
+
+def future_close_column(n: int) -> str:
+    return f"future_close_{n}"
+
+
+def load_training_data(bronze_df: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Linhas completas a partir de market.train_start, com close, custo e close futuro por horizonte.
+
+    O close futuro só existe onde o target existe (mesma regra da semana).
+    """
+    settings = get_settings()
+    if bronze_df is None:
+        bronze_df = bronze.read_bronze(bronze.get_engine(), bronze.default_table())
+    bronze_df = bronze_df.sort_values("datetime").reset_index(drop=True)
+
+    data = build_dataset(bronze_df)
+    prices = bronze_df[["datetime", "close", "spread"]].copy()
+    for n in settings["target"]["horizons"]:
+        prices[future_close_column(n)] = prices["close"].shift(-n)
+    data = data.merge(prices, on="datetime", how="left")
+    data["cost_points"] = data["spread"] * settings["market"]["point"]
+    for n in settings["target"]["horizons"]:
+        data.loc[data[target_column(n)].isna(), future_close_column(n)] = np.nan
+
+    data = data[data["datetime"] >= settings["market"]["train_start"]]
+    return data.reset_index(drop=True)
+
+
+def split_holdout(data: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(desenvolvimento, holdout). Os últimos `purge_candles` do desenvolvimento são removidos,
+    porque seus targets olham para dentro do holdout."""
+    cfg = get_settings()["validation"]
+    is_holdout = data["datetime"] >= cfg["holdout_start"]
+    dev = data[~is_holdout]
+    dev = dev.iloc[: max(0, len(dev) - cfg["purge_candles"])]
+    return dev.reset_index(drop=True), data[is_holdout].reset_index(drop=True)
+
+
+def model_features(data: pd.DataFrame) -> list[str]:
+    extra = {"close", "spread", "cost_points"}
+    return [c for c in feature_columns(data) if c not in extra and not c.startswith("future_close_")]

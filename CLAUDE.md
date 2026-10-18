@@ -77,7 +77,20 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
   de targets. No código, sempre usar `ncp.features.build.build_features` / `build_dataset`.
   Modo ao vivo precisa da sessão inteira do candle + ≥ 10 candles antes (60 candles bastam).
 - Testes: `venv\Scripts\python.exe -m pytest`.
-- `src/train/train_highCloseNext1.py` (RandomForest antigo, M5) fica só como referência
-  até a Fase 3.
+- Linhas de base (MLflow rodando): `scripts\train_baselines.bat --stage walk-forward`
+  (~3–3,5 h; retomável, cache em `data/walk_forward/`) e depois
+  `scripts\train_baselines.bat --stage holdout` (UMA vez; registra o vencedor como
+  `challenger`, retreinado com todos os dados). Experimento MLflow: `ger40_h1_baselines`.
+- Promoção: `scripts\promote_model.bat <versão>` (move `champion`, marca o anterior com tag
+  `ex_champion`; preferir ao alias manual na UI, que não deixa histórico).
+- Retenção: `scripts\cleanup_models.bat` (simula) / `--apply`. Mantém champion, challenger,
+  os `models.retention.keep_ex_champions` (=2) últimos ex-champions e versões com tag
+  `manter=true`; apaga só os arquivos de modelo das demais (runs e métricas ficam).
+  Apaga o cache `data/walk_forward/*.pkl` só se o holdout daquele walk-forward já rodou.
+  NUNCA usar `mlflow gc` sem `--run-ids`: ele esvazia também a lixeira de runs.
+- Versões no MLflow vêm como int: comparar sempre com `str()`. `search_model_versions`
+  não traz aliases (usar `get_registered_model(name).aliases`).
+- Holdout é fixo a partir de 2026-04-01 (`validation.holdout_start`); nunca mover.
+- Dados após 2026-10-16 (fim do holdout) servem para a avaliação ao vivo.
 - Git: commits anteriores a e9a4d79 ainda versionam `database.db`; fazer checkout deles
   sobrescreve/apaga o banco local. Fazer backup de `data/` antes.

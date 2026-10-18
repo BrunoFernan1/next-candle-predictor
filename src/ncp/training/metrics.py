@@ -1,0 +1,83 @@
+"""Métricas de probabilidade, utilidade (cobertura x breakeven) e significância."""
+import numpy as np
+import pandas as pd
+from sklearn import metrics
+
+EPS = 1e-12
+
+
+def row_logloss(y: np.ndarray, p: np.ndarray) -> np.ndarray:
+    p = np.clip(p, EPS, 1 - EPS)
+    return -(y * np.log(p) + (1 - y) * np.log(1 - p))
+
+
+def probability_metrics(y: np.ndarray, p: np.ndarray) -> dict:
+    return {
+        "logloss": float(row_logloss(y, p).mean()),
+        "auc": float(metrics.roc_auc_score(y, p)) if len(np.unique(y)) > 1 else float("nan"),
+        "brier": float(metrics.brier_score_loss(y, p)),
+    }
+
+
+def calibration_table(y: np.ndarray, p: np.ndarray, bins: int) -> pd.DataFrame:
+    """Faixas por quantil da probabilidade prevista: média prevista x frequência observada."""
+    df = pd.DataFrame({"y": y, "p": p})
+    df["faixa"] = pd.qcut(df["p"], q=bins, duplicates="drop")
+    return (df.groupby("faixa", observed=True)
+              .agg(p_media=("p", "mean"), alta_observada=("y", "mean"), n=("y", "size"))
+              .reset_index(drop=True))
+
+
+def coverage_report(y, p, close, future_close, cost_points, bands) -> pd.DataFrame:
+    """Para os `band` candles mais confiantes (|p - 0.5|): acerto, pontos líquidos e breakeven.
+
+    Direção: compra se p > 0.5, venda se p < 0.5. Pontos brutos = movimento a favor;
+    custo = spread histórico do candle t. Breakeven = (perda média + custo médio) /
+    (ganho médio + perda média) — taxa de acerto que zera o resultado líquido.
+    """
+    y, p = np.asarray(y), np.asarray(p)
+    conf = np.abs(p - 0.5)
+    direction = np.where(p > 0.5, 1.0, -1.0)
+    gross = direction * (np.asarray(future_close) - np.asarray(close))
+    cost = np.asarray(cost_points)
+    hit = np.where(direction > 0, y == 1, y == 0)
+
+    rows = []
+    for band in bands:
+        thr = np.quantile(conf, 1 - band)
+        sel = conf >= thr
+        g, c, h = gross[sel], cost[sel], hit[sel]
+        wins, losses = g[g > 0], -g[g <= 0]
+        avg_win = wins.mean() if len(wins) else 0.0
+        avg_loss = losses.mean() if len(losses) else 0.0
+        denom = avg_win + avg_loss
+        rows.append({
+            "cobertura": band,
+            "n": int(sel.sum()),
+            "p_minimo_alta": 0.5 + thr,
+            "p_maximo_baixa": 0.5 - thr,
+            "taxa_acerto": float(h.mean()),
+            "breakeven": float((avg_loss + c.mean()) / denom) if denom > 0 else float("nan"),
+            "pontos_liquidos_medio": float((g - c).mean()),
+            "pontos_liquidos_total": float((g - c).sum()),
+        })
+    return pd.DataFrame(rows)
+
+
+def block_bootstrap_diff(loss_a, loss_b, blocks, resamples: int, seed: int = 0) -> dict:
+    """Diferença média de log-loss (A - B) com reamostragem de blocos (semanas).
+
+    p_valor = fração das reamostragens em que A NÃO é melhor (diferença >= 0).
+    """
+    df = pd.DataFrame({"d": np.asarray(loss_a) - np.asarray(loss_b), "b": np.asarray(blocks)})
+    per_block = df.groupby("b")["d"].agg(["sum", "size"])
+    sums, sizes = per_block["sum"].to_numpy(), per_block["size"].to_numpy()
+    rng = np.random.default_rng(seed)
+    pick = rng.integers(0, len(sums), size=(resamples, len(sums)))
+    boot = sums[pick].sum(axis=1) / sizes[pick].sum(axis=1)
+    return {
+        "diff_media": float(df["d"].mean()),
+        "ic95_inf": float(np.quantile(boot, 0.025)),
+        "ic95_sup": float(np.quantile(boot, 0.975)),
+        "p_valor": float((boot >= 0).mean()),
+    }
