@@ -9,4 +9,4 @@ temp/
 .env
 
 data/**/*.db
-infra/volumes/mlflow-artifacts/
+infra/mlflow/

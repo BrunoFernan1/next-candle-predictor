@@ -44,10 +44,11 @@ em um gráfico de candlesticks. A decisão de operar é sempre do usuário, manu
 ## Arquitetura
 - Features: UM módulo Python usado por treino e pelo app ao vivo (evitar skew).
   Janelas atravessam dias. SQLite guarda bronze, features e log de previsões.
-- MLflow local (Docker, porta 5000), URI via env MLFLOW_TRACKING_URI.
+- MLflow local SEM Docker (servidor do venv, backend SQLite, porta 5000),
+  URI via env MLFLOW_TRACKING_URI.
   Registry: alias `challenger` (candidato) e `champion` (em uso). Promoção MANUAL.
-- App: FastAPI + TradingView Lightweight Charts (WebSocket), roda no Windows fora do
-  Docker (lib MetaTrader5 só funciona no Windows com o terminal aberto).
+- App: FastAPI + TradingView Lightweight Charts (WebSocket), roda no Windows
+  (lib MetaTrader5 só funciona no Windows com o terminal aberto).
 - Ciclo ao vivo: prever só com candle FECHADO; polling do MT5 a cada 5 s; painel com as
   3 probabilidades e a faixa de cobertura; marcadores só na faixa mais confiante;
   histórico colorido como acerto/erro; em falha, aviso explícito e nenhuma previsão.
@@ -57,7 +58,7 @@ em um gráfico de candlesticks. A decisão de operar é sempre do usuário, manu
 
 ## Estrutura
 config/ · src/ncp/{data,features,training,live} · app/web/ · scripts/ · tests/ ·
-infra/ (só MLflow + Postgres) · data/ (SQLite, fora do git)
+infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora do git)
 
 ## Fases
 0 Base · 1 Dados · 2 Features + target · 3 Validação + linhas de base ·
@@ -68,6 +69,6 @@ infra/ (só MLflow + Postgres) · data/ (SQLite, fora do git)
   (pacote `ncp` em `src/`).
 - Configuração: valores em `config/settings.toml`, lidos por `ncp.config.get_settings()`;
   segredos/URIs em `.env` (modelo em `.env.example`).
-- MLflow: `docker compose up -d` dentro de `infra/` → http://localhost:5000.
+- MLflow: `scripts\start_mlflow.bat` → UI em http://localhost:5000 (Ctrl+C para parar).
 - Pipeline antigo (M5, SQL) em `data/`, `src/feature_store/`, `src/train/` e
   `pipeline_etl.bat` fica só como referência até ser substituído nas fases 1–3.
