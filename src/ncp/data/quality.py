@@ -1,0 +1,57 @@
+"""Relatório de qualidade da bronze. Só relata; não altera dados."""
+import pandas as pd
+
+
+def classify_gaps(df: pd.DataFrame, timeframe_hours: int = 1) -> pd.DataFrame:
+    """Retorna os saltos entre candles consecutivos maiores que 1 timeframe.
+
+    Um salto é 'pausa de sessão' quando o candle anterior é o último do seu dia e o
+    seguinte é o primeiro do seu dia (pausa diária, fim de semana ou feriado inteiro).
+    Qualquer outro salto (buraco no meio de uma sessão) é 'anomalia'.
+    """
+    d = df[["datetime"]].sort_values("datetime").reset_index(drop=True)
+    day = d["datetime"].dt.normalize()
+    d["is_first_of_day"] = day != day.shift()
+    d["is_last_of_day"] = day != day.shift(-1)
+    d["prev_datetime"] = d["datetime"].shift()
+    d["prev_is_last_of_day"] = d["is_last_of_day"].shift(fill_value=False)
+    d["delta_h"] = (d["datetime"] - d["prev_datetime"]).dt.total_seconds() / 3600
+
+    gaps = d[d["delta_h"] > timeframe_hours].copy()
+    is_session_break = gaps["prev_is_last_of_day"] & gaps["is_first_of_day"]
+    gaps["kind"] = is_session_break.map({True: "pausa de sessão", False: "anomalia"})
+    return gaps[["prev_datetime", "datetime", "delta_h", "kind"]]
+
+
+def quality_report(df: pd.DataFrame) -> dict:
+    ohlc_bad = (
+        (df["high"] < df[["open", "close"]].max(axis=1))
+        | (df["low"] > df[["open", "close"]].min(axis=1))
+        | (df["high"] < df["low"])
+    )
+    gaps = classify_gaps(df)
+    anomalies = gaps[gaps["kind"] == "anomalia"]
+    return {
+        "candles": len(df),
+        "inicio": df["datetime"].min(),
+        "fim": df["datetime"].max(),
+        "datetimes_duplicados": int(df["datetime"].duplicated().sum()),
+        "ohlc_inconsistentes": int(ohlc_bad.sum()),
+        "pausas_de_sessao": int((gaps["kind"] == "pausa de sessão").sum()),
+        "anomalias_intra_sessao": anomalies,
+        "candles_por_ano": df["datetime"].dt.year.value_counts().sort_index(),
+    }
+
+
+def print_report(rep: dict) -> None:
+    print("\n=== Relatório de qualidade da bronze ===")
+    print(f"Candles: {rep['candles']} | {rep['inicio']} -> {rep['fim']}")
+    print(f"Datetimes duplicados: {rep['datetimes_duplicados']}")
+    print(f"Candles com OHLC inconsistente: {rep['ohlc_inconsistentes']}")
+    print(f"Pausas de sessão (diárias/fim de semana/feriados): {rep['pausas_de_sessao']}")
+    anomalies = rep["anomalias_intra_sessao"]
+    print(f"Buracos no meio de uma sessão: {len(anomalies)}")
+    if len(anomalies):
+        print(anomalies.tail(20).to_string(index=False))
+    print("\nCandles por ano:")
+    print(rep["candles_por_ano"].to_string())

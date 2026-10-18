@@ -13,6 +13,9 @@ exclude_weekend_crossing = true
 [storage]
 sqlite_path = "data/database/database.db"
 
+[data]
+incremental_candles = 1000   # candles fechados lidos na atualização incremental (~7 semanas de H1)
+
 [validation]
 walk_forward_step_months = 1
 purge_candles = 3

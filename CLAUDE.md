@@ -70,5 +70,11 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
 - Configuração: valores em `config/settings.toml`, lidos por `ncp.config.get_settings()`;
   segredos/URIs em `.env` (modelo em `.env.example`).
 - MLflow: `scripts\start_mlflow.bat` → UI em http://localhost:5000 (Ctrl+C para parar).
-- Pipeline antigo (M5, SQL) em `data/`, `src/feature_store/`, `src/train/` e
-  `pipeline_etl.bat` fica só como referência até ser substituído nas fases 1–3.
+- Dados: `scripts\update_data.bat` (incremental) ou `scripts\update_data.bat --full`
+  (MT5 aberto) → tabela `bronze_ger40_h1` + relatório de qualidade. Só candles FECHADOS
+  (start_pos=1): o último candle de sexta só entra na carga seguinte.
+- Testes: `venv\Scripts\python.exe -m pytest`.
+- Pipeline antigo (M5, SQL) em `data/trans_silver.sql`, `data/transform_silver.py`,
+  `src/feature_store/` e `src/train/` fica só como referência até as fases 2–3.
+- Git: commits anteriores a e9a4d79 ainda versionam `database.db`; fazer checkout deles
+  sobrescreve/apaga o banco local. Fazer backup de `data/` antes.
