@@ -73,8 +73,11 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
 - Dados: `scripts\update_data.bat` (incremental) ou `scripts\update_data.bat --full`
   (MT5 aberto) → tabela `bronze_ger40_h1` + relatório de qualidade. Só candles FECHADOS
   (start_pos=1): o último candle de sexta só entra na carga seguinte.
+- Features: `scripts\build_features.bat` → tabela `features_ger40_h1` (inspeção) + contagem
+  de targets. No código, sempre usar `ncp.features.build.build_features` / `build_dataset`.
+  Modo ao vivo precisa da sessão inteira do candle + ≥ 10 candles antes (60 candles bastam).
 - Testes: `venv\Scripts\python.exe -m pytest`.
-- Pipeline antigo (M5, SQL) em `data/trans_silver.sql`, `data/transform_silver.py`,
-  `src/feature_store/` e `src/train/` fica só como referência até as fases 2–3.
+- `src/train/train_highCloseNext1.py` (RandomForest antigo, M5) fica só como referência
+  até a Fase 3.
 - Git: commits anteriores a e9a4d79 ainda versionam `database.db`; fazer checkout deles
   sobrescreve/apaga o banco local. Fazer backup de `data/` antes.

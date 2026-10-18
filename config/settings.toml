@@ -6,6 +6,11 @@ symbol = "Ger40"
 timeframe = "H1"
 train_start = "2019-01-22"   # antes disso a sessão era 08–21h (incompatível)
 
+[features]
+count_windows = [3, 5, 10]     # janelas (em candles) das contagens de padrões
+return_lags = [1, 3, 5, 10]    # retornos percentuais do fechamento
+reference_window = 10          # janela de referência: tick_volume relativo e posição no range
+
 [target]
 horizons = [1, 2, 3]         # n candles à frente: close[t+n] > close[t]
 exclude_weekend_crossing = true
