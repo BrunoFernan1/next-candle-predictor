@@ -1,0 +1,35 @@
+# Configuração central do projeto. Valores decididos na entrevista de 2026-10-11/18 (ver CLAUDE.md).
+# Não colocar valores fixos no código: ler daqui via ncp.config.
+
+[market]
+symbol = "Ger40"
+timeframe = "H1"
+train_start = "2019-01-22"   # antes disso a sessão era 08–21h (incompatível)
+
+[target]
+horizons = [1, 2, 3]         # n candles à frente: close[t+n] > close[t]
+exclude_weekend_crossing = true
+
+[storage]
+sqlite_path = "data/database/database.db"
+
+[validation]
+walk_forward_step_months = 1
+purge_candles = 3
+holdout_months = 6
+
+[weighting]
+include_unweighted = true
+half_life_months = [6, 12, 24, 48]
+
+[report]
+coverage_bands = [0.10, 0.20, 0.30]   # fração dos candles mais confiantes (|p - 0.5|)
+
+[live]
+poll_seconds = 5
+
+[mlflow]
+# URI vem da variável de ambiente MLFLOW_TRACKING_URI (ver .env.example)
+registered_model_name = "ger40_h1_direction"
+champion_alias = "champion"
+challenger_alias = "challenger"

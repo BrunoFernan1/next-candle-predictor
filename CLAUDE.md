@@ -1,0 +1,73 @@
+# next-candle-predictor
+
+Prevê a probabilidade de o preço do Ger40 subir nos próximos candles H1 e mostra isso
+em um gráfico de candlesticks. A decisão de operar é sempre do usuário, manualmente no MT5.
+
+## Regras invioláveis
+- MetaTrader5 é SOMENTE LEITURA: usar apenas initialize, terminal_info, symbol_select,
+  symbol_info, symbol_info_tick, copy_rates_*. NUNCA chamar order_send, order_check ou
+  qualquer função de negociação.
+- Nunca inventar números (contagens, métricas, horários, limiares, hiperparâmetros).
+  Todo número vem de execução real ou é proposto como opção para o usuário validar.
+- Pedir validação do usuário antes de criar ou recriar qualquer componente; mostrar o
+  plano de cada fase e esperar OK.
+- Propor alternativas melhores quando existirem.
+- Trabalhar em branch (nunca direto no master); commit só quando o usuário pedir.
+
+## Escopo do MVP
+- Ativo: Ger40 (DAX Cash Index). Timeframe: H1. Horizontes: n = 1, 2, 3.
+- Target binário: close[t+n] > close[t] (empate/queda = 0). Excluir amostras cujo
+  horizonte atravessa o fim de semana. Zona morta (3 classes) = experimento futuro.
+- Período de treino: a partir de 2019-01-22 (antes disso, sessão 08–21h incompatível).
+
+## Fatos dos dados (medidos em 2026-10-11)
+- Relógio do servidor MT5 = Europe/Berlin (verificado por picos de tick_volume na
+  abertura da Xetra e de NY). Hora do servidor pode ser usada como hora de mercado.
+- Sessão: 01–21h no inverno europeu, 02–21h no verão (início ancorado em 00:00 UTC).
+  Pausa diária de 4–5h é normal, não é buraco.
+- real_volume = 0 sempre → usar só tick_volume. spread vem em points (point = 0,01).
+- copy_rates_from_pos exige count < maxbars (terminal com maxbars = 100000).
+
+## Modelagem e validação
+- Ordem: linhas de base (ingênua, RandomForest, LightGBM) → PyTorch multi-saída
+  (LSTM/GRU, uma saída sigmoide por horizonte). CPU.
+- Walk-forward com passo mensal, purga de 3 candles, holdout final = últimos 6 meses
+  (abr–out/2026) intocado até a avaliação final. Proibido split aleatório.
+- Peso no recente: sample_weight com decaimento exponencial, meia-vida em
+  {sem peso, 6m, 1a, 2a, 4a}, comparado com janela deslizante.
+- Métrica principal: log-loss por horizonte. Apoio: AUC, Brier, curva de calibração.
+- Relatório de utilidade (só avaliação): acerto e pontos líquidos de spread nas faixas
+  de cobertura 10/20/30% mais confiantes vs breakeven calculado dos dados.
+- Promoção: vencer TODAS as linhas de base em log-loss no walk-forward e no holdout,
+  com significância (bootstrap por blocos). Sem metas absolutas fixas.
+
+## Arquitetura
+- Features: UM módulo Python usado por treino e pelo app ao vivo (evitar skew).
+  Janelas atravessam dias. SQLite guarda bronze, features e log de previsões.
+- MLflow local (Docker, porta 5000), URI via env MLFLOW_TRACKING_URI.
+  Registry: alias `challenger` (candidato) e `champion` (em uso). Promoção MANUAL.
+- App: FastAPI + TradingView Lightweight Charts (WebSocket), roda no Windows fora do
+  Docker (lib MetaTrader5 só funciona no Windows com o terminal aberto).
+- Ciclo ao vivo: prever só com candle FECHADO; polling do MT5 a cada 5 s; painel com as
+  3 probabilidades e a faixa de cobertura; marcadores só na faixa mais confiante;
+  histórico colorido como acerto/erro; em falha, aviso explícito e nenhuma previsão.
+- Guia Desempenho: métricas ao vivo (log-loss, acerto por faixa vs breakeven,
+  calibração, ao vivo vs holdout) + resumo/link da run do champion no MLflow.
+- Retreino mensal via .bat manual; busca completa de hiperparâmetros só sob demanda.
+
+## Estrutura
+config/ · src/ncp/{data,features,training,live} · app/web/ · scripts/ · tests/ ·
+infra/ (só MLflow + Postgres) · data/ (SQLite, fora do git)
+
+## Fases
+0 Base · 1 Dados · 2 Features + target · 3 Validação + linhas de base ·
+4 App ao vivo (com linha de base) · 5 Deep learning · 6 Guia Desempenho + retreino
+
+## Comandos
+- Ambiente: `venv\Scripts\python.exe -m pip install -r requirements.txt` e `pip install -e .`
+  (pacote `ncp` em `src/`).
+- Configuração: valores em `config/settings.toml`, lidos por `ncp.config.get_settings()`;
+  segredos/URIs em `.env` (modelo em `.env.example`).
+- MLflow: `docker compose up -d` dentro de `infra/` → http://localhost:5000.
+- Pipeline antigo (M5, SQL) em `data/`, `src/feature_store/`, `src/train/` e
+  `pipeline_etl.bat` fica só como referência até ser substituído nas fases 1–3.
