@@ -31,13 +31,20 @@ class LiveModel:
     source: str                                  # "mlflow" | "cópia local"
     warnings: list[str] = field(default_factory=list)
     sequence_length: int = 1                     # linhas de features por previsão (rede = L; árvores = 1)
+    recipe: str | None = None                    # ex.: "random_forest__sem_peso" ou "rede__lstm_L10_h64"
+    reference: dict | None = None                # métricas fora da amostra da versão (holdout ou retreino)
+    tags: dict = field(default_factory=dict)
 
-    def predict(self, features: pd.DataFrame) -> dict[int, float]:
+    def predict_all(self, features: pd.DataFrame) -> pd.DataFrame:
+        """prob_up_<n> para cada linha com histórico suficiente (índice = o das linhas de entrada)."""
         X = features[self.feature_columns]
         schema = getattr(getattr(self.pyfunc, "metadata", None), "get_input_schema", lambda: None)()
         if schema is not None:   # o MLflow exige os tipos exatos da assinatura (ex.: hour int32)
             X = X.astype({c.name: c.type.to_numpy() for c in schema.inputs if c.name in X.columns})
-        out = self.pyfunc.predict(X)
+        return self.pyfunc.predict(X)
+
+    def predict(self, features: pd.DataFrame) -> dict[int, float]:
+        out = self.predict_all(features)
         return {int(c.rsplit("_", 1)[1]): float(out[c].iloc[-1]) for c in out.columns}
 
     def band(self, horizon: int, p: float) -> float | None:
@@ -61,6 +68,16 @@ def mlflow_available(uri: str | None, timeout: float = 3) -> bool:
         return False
 
 
+def _describe(client: MlflowClient, mv) -> dict:
+    """Receita e métricas de referência (para a guia Desempenho). Falha aqui não impede o app de prever."""
+    from ncp.training.registry import recipe_of, reference_of
+
+    try:
+        return {"recipe": recipe_of(client, mv), "reference": reference_of(client, mv)}
+    except Exception as e:
+        return {"recipe": None, "reference": None, "describe_error": str(e)}
+
+
 def _download_champion(client: MlflowClient, name: str, alias: str, root: Path) -> dict:
     mv = client.get_model_version_by_alias(name, alias)
     version = str(mv.version)
@@ -70,10 +87,15 @@ def _download_champion(client: MlflowClient, name: str, alias: str, root: Path) 
         shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir(parents=True)
         mlflow.artifacts.download_artifacts(artifact_uri=f"models:/{name}/{version}", dst_path=str(tmp))
-        meta = {"version": version, "tags": dict(mv.tags)}
+        meta = {"version": version, "tags": dict(mv.tags)} | _describe(client, mv)
         (tmp / META_FILE).write_text(json.dumps(meta, indent=2), encoding="utf-8")
         shutil.rmtree(target, ignore_errors=True)
         tmp.rename(target)
+    else:   # com o MLflow ligado, renova tags (ex.: champion_desde), receita e referência da cópia local
+        meta = json.loads((target / META_FILE).read_text(encoding="utf-8"))
+        described = _describe(client, mv)
+        meta |= {"tags": dict(mv.tags)} | (described if described.get("reference") else {})
+        (target / META_FILE).write_text(json.dumps(meta, indent=2), encoding="utf-8")
     for old in root.glob("v*"):   # só a cópia do champion atual fica em disco
         if old != target:
             shutil.rmtree(old, ignore_errors=True)
@@ -118,6 +140,7 @@ def load_champion() -> LiveModel:
         feature_columns=list(inner.feature_columns),
         thresholds={int(n): {float(b): float(t) for b, t in d.items()} for n, d in inner.coverage_thresholds.items()},
         source=source, warnings=warnings, sequence_length=int(getattr(inner, "sequence_length", 1)),
+        recipe=meta.get("recipe"), reference=meta.get("reference"), tags=meta["tags"],
     )
 
 

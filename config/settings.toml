@@ -80,6 +80,17 @@ stale_tick_seconds = 120       # sem tick novo por esse tempo -> "sem negociaç�
 max_prediction_delay_hours = 1 # candle fechado detectado depois disso não recebe previsão (sem retroativas)
 model_cache_dir = "data/live_model"
 
+[performance]
+# Guia Desempenho do app
+baseline = "taxa_constante__window_48m"   # rival ingênuo (melhor ingênuo da Fase 3), treinado até treinado_ate
+skew_tolerance = 1e-6                     # |p ao vivo - p reconstruída| acima disso = skew treino/ao vivo
+
+[retrain]
+# Retreino mensal (scripts\retrain.bat): mini walk-forward da receita do champion + nova versão challenger
+experiment_name = "ger40_h1_retreino"
+folds = 24                                # últimos meses completos avaliados (mesmo número da seleção da rede)
+baseline_rivals = ["taxa_constante__window_48m", "persistencia__sem_peso"]
+
 [mlflow]
 # URI vem da variável de ambiente MLFLOW_TRACKING_URI (ver .env.example)
 experiment_name = "ger40_h1_baselines"

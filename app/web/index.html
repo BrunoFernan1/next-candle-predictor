@@ -36,11 +36,11 @@
   </div>
 
   <nav class="tabs" role="tablist">
-    <button class="tab active" role="tab" aria-selected="true">Gráfico</button>
-    <button class="tab" role="tab" aria-selected="false" disabled title="Chega na Fase 6">Desempenho <span class="soon">em breve</span></button>
+    <button class="tab active" role="tab" aria-selected="true" aria-controls="view-chart" data-view="view-chart">Gráfico</button>
+    <button class="tab" role="tab" aria-selected="false" aria-controls="view-perf" data-view="view-perf">Desempenho</button>
   </nav>
 
-  <main class="layout">
+  <main class="layout" id="view-chart" role="tabpanel">
     <section class="card chart-card">
       <div class="chart-head">
         <div class="readout" id="readout">
@@ -90,7 +90,61 @@
     </aside>
   </main>
 
+  <main class="perf" id="view-perf" role="tabpanel" hidden>
+    <div class="perf-filters">
+      <div class="seg" role="radiogroup" aria-label="Fonte das previsões">
+        <button class="seg-btn active" role="radio" aria-checked="true" data-source="reconstruido"
+          title="Previsões do champion para TODOS os candles fechados depois do treino, calculadas agora (nada é gravado)">Fora da amostra · todos os candles</button>
+        <button class="seg-btn" role="radio" aria-checked="false" data-source="registrado"
+          title="Somente as previsões que o app mostrou ao vivo (log predictions)">Ao vivo · registradas</button>
+      </div>
+      <span class="perf-updated" id="perf-updated">—</span>
+    </div>
+
+    <div id="perf-error" class="empty-state" hidden></div>
+
+    <div id="perf-body" class="perf-body">
+      <section class="card perf-summary">
+        <div class="card-head"><h2>Modelo em uso</h2><span class="card-sub" id="perf-model-sub">—</span></div>
+        <dl class="facts" id="perf-facts"></dl>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>Métricas por horizonte</h2><span class="card-sub" id="perf-metrics-sub">—</span></div>
+        <div class="table-wrap"><table class="grid-table" id="perf-metrics"></table></div>
+        <p class="hint">Log-loss: menor é melhor; 0,6931 = chute de 50%. <b>Diferença</b> = modelo − linha de base
+          (negativo = modelo melhor), com intervalo de 95% por bootstrap de semanas. Com poucas semanas o intervalo é largo.</p>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>Evolução</h2><span class="card-sub">diferença média acumulada de log-loss (modelo − linha de base)</span></div>
+        <div class="viz-legend" id="evo-legend"></div>
+        <div id="evo-chart" class="evo-chart" aria-label="Evolução semanal da diferença de log-loss por horizonte"></div>
+        <div id="evo-empty" class="empty-state" hidden></div>
+        <details class="table-view"><summary>Ver como tabela</summary><div class="table-wrap"><table class="grid-table" id="evo-table"></table></div></details>
+        <p class="hint">Abaixo de zero = o modelo foi melhor que a linha de base no acumulado até aquela semana.</p>
+      </section>
+
+      <div class="perf-two">
+        <section class="card">
+          <div class="card-head"><h2>Calibração</h2><span class="card-sub">prevista × observada</span></div>
+          <div class="viz-legend" id="cal-legend"></div>
+          <div id="cal-chart" class="cal-chart"></div>
+          <details class="table-view"><summary>Ver como tabela</summary><div class="table-wrap"><table class="grid-table" id="cal-table"></table></div></details>
+          <p class="hint">Cada ponto é uma faixa de previsões: no eixo x, a probabilidade média prevista; no y, a frequência de alta que aconteceu. Sobre a diagonal = bem calibrado.</p>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2>Faixas de cobertura</h2><span class="card-sub">limiares definidos no treino</span></div>
+          <div class="table-wrap"><table class="grid-table" id="perf-coverage"></table></div>
+          <p class="hint">Sinais = previsões com confiança acima do limiar da faixa. Pontos líquidos descontam o spread do candle.
+            <b>Breakeven</b> = taxa de acerto que zera o resultado, calculada dos próprios dados. Referência = mesmas métricas fora da amostra no treino.</p>
+        </section>
+      </div>
+    </div>
+  </main>
+
   <script src="/static/vendor/lightweight-charts.standalone.production.js"></script>
   <script src="/static/app.js"></script>
+  <script src="/static/perf.js"></script>
 </body>
 </html>

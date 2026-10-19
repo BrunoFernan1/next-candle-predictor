@@ -28,6 +28,11 @@ CACHE_DIR = PROJECT_ROOT / "data" / "walk_forward"
 EX_CHAMPION_TAG = "ex_champion"
 CHAMPION_SINCE_TAG = "champion_desde"
 PIN_TAG = "manter"
+RECIPE_TAG = "receita"                 # "modelo__peso" (árvores/ingênuos) ou "rede__<config>"
+REF_RUN_TAG = "referencia_run_id"      # run com as métricas fora da amostra da versão (retreino)
+REF_PREFIX_TAG = "referencia_prefixo"
+REF_ORIGIN_TAG = "referencia_origem"
+DL_PREFIX = "rede"
 
 
 # ---------------------------------------------------------------- caminhos e tamanhos
@@ -53,6 +58,51 @@ def folder_mb(path: Path | None) -> float:
     if path is None or not path.exists():
         return 0.0
     return sum(f.stat().st_size for f in path.rglob("*") if f.is_file()) / 1e6
+
+
+# ---------------------------------------------------------------- receita e referência
+def source_run(client: MlflowClient, mv):
+    """Run que registrou a versão (holdout das Fases 3/5 ou retreino)."""
+    run_id = mv.run_id or client.get_logged_model(logged_model_id(mv)).source_run_id
+    return client.get_run(run_id)
+
+
+def recipe_of(client: MlflowClient, mv) -> str:
+    """Como reproduzir o treino da versão. Versões antigas (sem a tag) usam as tags da run do holdout."""
+    if RECIPE_TAG in mv.tags:
+        return mv.tags[RECIPE_TAG]
+    tags = source_run(client, mv).data.tags
+    if tags.get("stage") == "holdout":
+        return tags["vencedor"]
+    if tags.get("stage") == "dl_holdout":
+        return f"{DL_PREFIX}__{tags['config']}"
+    raise ValueError(f"Versão {mv.version}: receita desconhecida (sem tag '{RECIPE_TAG}' e run sem holdout).")
+
+
+def reference_of(client: MlflowClient, mv) -> dict:
+    """Métricas fora da amostra que acompanham a versão: holdout (Fases 3/5) ou mini walk-forward do retreino."""
+    if REF_RUN_TAG in mv.tags:
+        run = client.get_run(mv.tags[REF_RUN_TAG])
+        prefix, origin = mv.tags[REF_PREFIX_TAG], mv.tags.get(REF_ORIGIN_TAG, "retreino")
+    else:
+        run = source_run(client, mv)
+        recipe = recipe_of(client, mv)
+        prefix = DL_PREFIX if recipe.startswith(DL_PREFIX + "__") else recipe
+        origin = (f"holdout (a partir de {get_settings()['validation']['holdout_start']}, "
+                  "com o modelo treinado só com dados anteriores)")
+    def with_prefix(p: str) -> dict:
+        return {k[len(p) + 1:]: v for k, v in run.data.metrics.items() if k.startswith(p + ".")}
+
+    metrics = with_prefix(prefix)
+    baseline = get_settings()["performance"]["baseline"]
+    try:
+        path = mlflow.artifacts.download_artifacts(run_id=run.info.run_id, artifact_path="cobertura.csv")
+        coverage = pd.read_csv(path).to_dict("records")
+    except Exception:
+        coverage = []
+    return {"origem": origin, "run_id": run.info.run_id, "experiment_id": run.info.experiment_id,
+            "metricas": metrics, "linha_de_base": baseline, "metricas_linha_de_base": with_prefix(baseline),
+            "cobertura": coverage}
 
 
 # ---------------------------------------------------------------- promoção
@@ -154,7 +204,13 @@ def main() -> None:
     if args.cmd == "promote":
         print(promote(client, name, args.version, cfg["champion_alias"], cfg["challenger_alias"]))
         return
+    cleanup_report(client, settings, args.apply)
 
+
+def cleanup_report(client: MlflowClient, settings: dict, apply: bool) -> None:
+    """Mostra o plano de retenção; só apaga com apply=True."""
+    cfg = settings["mlflow"]
+    name = cfg["registered_model_name"]
     plan = plan_cleanup(client, name, settings["models"]["retention"]["keep_ex_champions"], ARTIFACTS_ROOT)
     files, cache_mb, cache_ok = walk_forward_cache(client, cfg["experiment_name"])
     pd.set_option("display.width", 200)
@@ -165,7 +221,7 @@ def main() -> None:
     print(f"Cache do walk-forward: {len(files)} arquivos ({cache_mb:.1f} MB) -> "
           f"{'pode apagar (holdout já rodou)' if cache_ok else 'manter (holdout pendente ou sem cache)'}")
 
-    if not args.apply:
+    if not apply:
         print("\nSimulação: nada foi apagado. Use --apply para executar.")
         return
     freed = apply_cleanup(client, name, plan) if len(plan) else 0.0
