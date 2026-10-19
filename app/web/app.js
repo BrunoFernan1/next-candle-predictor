@@ -214,6 +214,7 @@
     ws.onopen = () => { chip("chip-app", "ok", "conectado"); delay = 1000; };
     ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
+      window.dispatchEvent(new CustomEvent("ncp:event", { detail: msg }));   // guia Desempenho (perf.js)
       if (msg.type === "candle") upsertBar(msg.candle);
       else if (msg.type === "closed") getJSON("/api/candles").then((d) => setAllBars(d.candles));   // valores finais dos fechados
       else if (msg.type === "status") applyStatus(msg.status);

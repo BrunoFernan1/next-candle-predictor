@@ -35,6 +35,16 @@ def coverage_report(y, p, close, future_close, cost_points, bands) -> pd.DataFra
     custo = spread histórico do candle t. Breakeven = (perda média + custo médio) /
     (ganho médio + perda média) — taxa de acerto que zera o resultado líquido.
     """
+    conf = np.abs(np.asarray(p) - 0.5)
+    thresholds = {band: float(np.quantile(conf, 1 - band)) for band in bands}
+    return coverage_by_thresholds(y, p, close, future_close, cost_points, thresholds)
+
+
+def coverage_by_thresholds(y, p, close, future_close, cost_points, thresholds: dict) -> pd.DataFrame:
+    """Mesmo relatório de coverage_report, com limiares de |p - 0.5| FIXOS ({faixa: limiar}).
+
+    Usado ao vivo: os limiares vêm do treino, então a cobertura realizada pode diferir da faixa.
+    """
     y, p = np.asarray(y), np.asarray(p)
     conf = np.abs(p - 0.5)
     direction = np.where(p > 0.5, 1.0, -1.0)
@@ -43,8 +53,7 @@ def coverage_report(y, p, close, future_close, cost_points, bands) -> pd.DataFra
     hit = np.where(direction > 0, y == 1, y == 0)
 
     rows = []
-    for band in bands:
-        thr = np.quantile(conf, 1 - band)
+    for band, thr in thresholds.items():
         sel = conf >= thr
         g, c, h = gross[sel], cost[sel], hit[sel]
         wins, losses = g[g > 0], -g[g <= 0]
@@ -54,11 +63,12 @@ def coverage_report(y, p, close, future_close, cost_points, bands) -> pd.DataFra
         rows.append({
             "cobertura": band,
             "n": int(sel.sum()),
+            "cobertura_realizada": float(sel.mean()) if len(sel) else float("nan"),
             "p_minimo_alta": 0.5 + thr,
             "p_maximo_baixa": 0.5 - thr,
-            "taxa_acerto": float(h.mean()),
+            "taxa_acerto": float(h.mean()) if len(h) else float("nan"),
             "breakeven": float((avg_loss + c.mean()) / denom) if denom > 0 else float("nan"),
-            "pontos_liquidos_medio": float((g - c).mean()),
+            "pontos_liquidos_medio": float((g - c).mean()) if len(g) else float("nan"),
             "pontos_liquidos_total": float((g - c).sum()),
         })
     return pd.DataFrame(rows)

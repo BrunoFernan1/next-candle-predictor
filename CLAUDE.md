@@ -106,6 +106,21 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
   `predictions_ger40_h1` (uma por candle/versão; nunca retroativas). Hora atual do servidor =
   relógio do PC em `market.server_timezone`. Front-end em `app/web/` (tema escuro, alta azul /
   baixa vermelho, validado com a skill dataviz); Lightweight Charts 5.2.1 em `app/web/vendor/`.
+- Guia Desempenho (`#desempenho` no app; `ncp.live.performance`, `GET /api/performance`): métricas do
+  champion carregado em duas fontes — **fora da amostra** (previsões recalculadas para TODOS os candles
+  depois de `treinado_ate`, nunca gravadas) e **ao vivo** (log `predictions_*`). Linha de base
+  `performance.baseline` treinada só até `treinado_ate`; diferença com bootstrap por semana; faixas com
+  os limiares FIXOS do treino; checagem de skew (ao vivo × recalculada, tolerância
+  `performance.skew_tolerance`). Referência (holdout ou retreino) vem do `meta.json` da cópia local,
+  renovado sempre que o app sobe com o MLflow ligado.
+- Retreino mensal (MT5 aberto + MLflow): `scripts\retrain.bat` → atualiza a bronze, lê a receita do
+  champion (tag `receita`; versões antigas: tags da run do holdout), mini walk-forward dos últimos
+  `retrain.folds` (=24) meses completos contra `retrain.baseline_rivals` (experimento `ger40_h1_retreino`),
+  treina com todos os dados e registra `challenger` com tags `origem=retreino_mensal`, `receita`,
+  `treinado_ate`, `vence_todas_linhas_de_base` (HERDADA da validação original da receita),
+  `retreino_vence_linhas_de_base` e `referencia_*`; no fim simula a limpeza. Recusa se não houver mês
+  completo novo desde o `treinado_ate` do champion (`--force` ignora; `--sem-atualizar` pula o MT5).
+  Promoção continua manual (`promote_model.bat`) e vale ao reiniciar o app.
 - uvicorn precisa do pacote `websockets` para o WebSocket (o TestClient não detecta a falta).
 - Holdout é fixo a partir de 2026-04-01 (`validation.holdout_start`); nunca mover.
 - Dados após 2026-10-16 (fim do holdout) servem para a avaliação ao vivo.

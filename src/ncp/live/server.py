@@ -1,6 +1,8 @@
 """App ao vivo: FastAPI + WebSocket. Rode com scripts\\start_app.bat (http://localhost:8000)."""
 import asyncio
 import math
+import os
+import threading
 from contextlib import asynccontextmanager
 
 import pandas as pd
@@ -11,9 +13,9 @@ from fastapi.staticfiles import StaticFiles
 
 from ncp.config import PROJECT_ROOT, get_settings
 from ncp.data import bronze
-from ncp.live import predictions
+from ncp.live import performance, predictions
 from ncp.live.feed import LiveFeed, candle_dict
-from ncp.live.model_loader import LiveModel, load_champion
+from ncp.live.model_loader import LiveModel, load_champion, mlflow_available
 
 WEB_DIR = PROJECT_ROOT / "app" / "web"
 
@@ -115,6 +117,31 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
                               "outcome": _clean(r[f"outcome_{n}"]), "status": r[f"status_{n}"]} for n in horizons],
             })
         return {"predictions": rows}
+
+    perf_cache: dict = {}
+    perf_lock = threading.Lock()
+
+    @app.get("/api/performance")
+    def get_performance():
+        model = holder["feed"].model
+        if model is None:
+            return {"ok": False, "error": holder["feed"].state.model.get("error") or "Modelo indisponível."}
+        with engine.connect() as con:   # recalcula só quando chega candle novo ou previsão nova/resolvida
+            key = (model.version,
+                   con.execute(sqlalchemy.text(f"SELECT max(datetime) FROM {bronze_table}")).scalar(),
+                   con.execute(sqlalchemy.text(f"SELECT count(*) FROM {pred_table}")).scalar(),
+                   con.execute(sqlalchemy.text(
+                       f"SELECT count(*) FROM {pred_table} WHERE "
+                       + " OR ".join(f"status_{n} = '{predictions.STATUS_PENDING}'" for n in horizons))).scalar())
+        with perf_lock:
+            if perf_cache.get("key") != key:
+                perf_cache.update(key=key, report=performance.compute(model, engine))
+            report = perf_cache["report"]
+        uri = os.environ.get("MLFLOW_TRACKING_URI")
+        ref = report.get("referencia") or {}
+        link = (f"{uri}/#/experiments/{ref['experiment_id']}/runs/{ref['run_id']}"
+                if uri and ref.get("run_id") else None)
+        return {"ok": True, **report, "mlflow_link": link, "mlflow_online": mlflow_available(uri, timeout=0.5)}
 
     @app.websocket("/ws")
     async def ws(websocket: WebSocket):
