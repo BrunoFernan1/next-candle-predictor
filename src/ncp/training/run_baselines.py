@@ -41,7 +41,7 @@ def week_block(dt: pd.Series) -> pd.Series:
     return pd.to_datetime(dt).dt.to_period("W-SUN").astype(str)
 
 
-def check_mlflow() -> None:
+def check_mlflow(experiment: str | None = None) -> None:
     uri = os.environ.get("MLFLOW_TRACKING_URI")
     if not uri:
         raise SystemExit("MLFLOW_TRACKING_URI não definida (copie .env.example para .env).")
@@ -50,7 +50,7 @@ def check_mlflow() -> None:
     except Exception as e:
         raise SystemExit(f"MLflow não responde em {uri} ({e}). Rode scripts\\start_mlflow.bat antes.")
     mlflow.set_tracking_uri(uri)
-    mlflow.set_experiment(get_settings()["mlflow"]["experiment_name"])
+    mlflow.set_experiment(experiment or get_settings()["mlflow"]["experiment_name"])
 
 
 def scheme_from_name(name: str) -> WeightScheme:

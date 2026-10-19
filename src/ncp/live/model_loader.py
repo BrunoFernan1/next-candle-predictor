@@ -30,6 +30,7 @@ class LiveModel:
     thresholds: dict[int, dict[float, float]]   # {horizonte: {cobertura: limiar de |p - 0.5|}}
     source: str                                  # "mlflow" | "cópia local"
     warnings: list[str] = field(default_factory=list)
+    sequence_length: int = 1                     # linhas de features por previsão (rede = L; árvores = 1)
 
     def predict(self, features: pd.DataFrame) -> dict[int, float]:
         X = features[self.feature_columns]
@@ -116,7 +117,7 @@ def load_champion() -> LiveModel:
         trained_until=meta["tags"].get("treinado_ate", "?"),
         feature_columns=list(inner.feature_columns),
         thresholds={int(n): {float(b): float(t) for b, t in d.items()} for n, d in inner.coverage_thresholds.items()},
-        source=source, warnings=warnings,
+        source=source, warnings=warnings, sequence_length=int(getattr(inner, "sequence_length", 1)),
     )
 
 

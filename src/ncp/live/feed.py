@@ -46,6 +46,26 @@ def candle_dict(row) -> dict:
             "close": float(row["close"]), "volume": int(row["tick_volume"])}
 
 
+def live_feature_rows(engine, table: str, closed_dt: pd.Timestamp, read: int, length: int) -> pd.DataFrame | None:
+    """Últimas `length` linhas de features (completas e corretas) terminando em closed_dt.
+
+    O histórico lido começa SEMPRE no início de um dia: os acumulados "desde o início da sessão"
+    ficariam errados (sem virar NaN) se a leitura começasse no meio de um dia.
+    """
+    tail = pd.read_sql(f"SELECT * FROM {table} WHERE datetime <= :dt ORDER BY datetime DESC LIMIT :n",
+                       engine, params={"dt": closed_dt.strftime("%Y-%m-%d %H:%M:%S"), "n": int(read)})
+    tail["datetime"] = pd.to_datetime(tail["datetime"])
+    tail = tail.sort_values("datetime").reset_index(drop=True)
+    day = tail["datetime"].dt.normalize()
+    if day.nunique() > 1:
+        tail = tail[day > day.iloc[0]].reset_index(drop=True)   # descarta o 1º dia (parcial)
+    feats = build_features(tail)
+    rows = feats[feats["complete"]].tail(length)
+    if len(rows) < length or rows["datetime"].iloc[-1] != closed_dt:
+        return None
+    return rows
+
+
 def server_now(tz: str) -> pd.Timestamp:
     """Hora atual no relógio do servidor MT5 (sem fuso explícito, como os candles)."""
     return pd.Timestamp(datetime.now(ZoneInfo(tz)).replace(tzinfo=None))
@@ -147,20 +167,17 @@ class LiveFeed:
         self.publish({"type": "status", "status": self.state.to_dict()})
 
     def predict(self, closed_dt: pd.Timestamp) -> None:
-        tail = pd.read_sql(
-            f"SELECT * FROM {self.bronze_table} WHERE datetime <= :dt ORDER BY datetime DESC LIMIT :n",
-            self.engine, params={"dt": closed_dt.strftime("%Y-%m-%d %H:%M:%S"), "n": self.live["features_lookback"]},
-        )
-        tail["datetime"] = pd.to_datetime(tail["datetime"])
-        feats = build_features(tail)
-        row = feats.iloc[[-1]]
-        if row["datetime"].iloc[0] != closed_dt or not bool(row["complete"].iloc[0]):
+        length = self.model.sequence_length
+        rows = live_feature_rows(self.engine, self.bronze_table, closed_dt,
+                                 self.live["features_lookback"] + length, length)
+        if rows is None:
             self.state.prediction_note = f"Features incompletas para {closed_dt:%d/%m %H:%M}: sem previsão."
             return
 
-        probs = self.model.predict(row)
+        probs = self.model.predict(rows)
         bands = {n: self.model.band(n, p) for n, p in probs.items()}
-        close = float(tail.loc[tail["datetime"] == closed_dt, "close"].iloc[0])
+        close = float(pd.read_sql(f"SELECT close FROM {self.bronze_table} WHERE datetime = :dt", self.engine,
+                                  params={"dt": closed_dt.strftime("%Y-%m-%d %H:%M:%S")})["close"].iloc[0])
         predictions.insert_prediction(self.engine, self.pred_table, closed_dt, self.model.version, close, probs, bands)
         self.state.latest_prediction = {
             "candle_datetime": closed_dt.strftime("%Y-%m-%d %H:%M:%S"),

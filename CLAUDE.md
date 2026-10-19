@@ -81,6 +81,14 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
   (~3–3,5 h; retomável, cache em `data/walk_forward/`) e depois
   `scripts\train_baselines.bat --stage holdout` (UMA vez; registra o vencedor como
   `challenger`, retreinado com todos os dados). Experimento MLflow: `ger40_h1_baselines`.
+- Rede (Fase 5, MLflow rodando): `scripts\train_dl.bat --stage select` (12 configs nos últimos
+  24 folds) → `--stage walk-forward` (vencedora, 63 folds, média de 3 sementes + linhas de base)
+  → `--stage holdout` (UMA vez; só registra `challenger` se vencer todas as linhas de base no
+  walk-forward e no holdout). Cache em `data/dl_cache/`; experimento MLflow `ger40_h1_dl`.
+  Grade e treino em `[dl]` do settings.toml.
+- Modelos de sequência: o app passa ao modelo as últimas `sequence_length` linhas de features
+  via `ncp.live.feed.live_feature_rows`, que lê o histórico SEMPRE a partir do início de um dia
+  (acumulados da sessão ficam errados, sem virar NaN, se a leitura começar no meio do dia).
 - Promoção: `scripts\promote_model.bat <versão>` (move `champion`, marca o anterior com tag
   `ex_champion`; preferir ao alias manual na UI, que não deixa histórico).
 - Retenção: `scripts\cleanup_models.bat` (simula) / `--apply`. Mantém champion, challenger,

@@ -49,6 +49,22 @@ keep_ex_champions = 2           # ex-champions mantidos para voltar atrás (~2 m
 random_state = 42
 verbose = -1
 
+[dl]                             # Fase 5 (aprovado em 2026-10-19)
+sequence_lengths = [10, 20, 40]  # 10 = janela de referência; 20 ≈ 1 sessão; 40 ≈ 2 sessões
+architectures = ["gru", "lstm"]
+hidden_sizes = [32, 64]
+learning_rate = 0.001            # padrão do Adam no PyTorch
+batch_size = 256
+max_epochs = 50
+patience = 5                     # épocas sem melhora na validação interna
+validation_fraction = 0.10       # últimos 10% do treino de cada fold (temporal, com purga)
+selection_folds = 24             # etapa A: últimos 24 folds do walk-forward
+selection_seed = 0
+final_seeds = [0, 1, 2]          # etapa B e modelo final: média de 3 sementes
+weight_scheme = "sem_peso"
+experiment_name = "ger40_h1_dl"
+baseline_rivals = ["taxa_constante__window_48m", "persistencia__sem_peso", "random_forest__sem_peso"]
+
 [report]
 coverage_bands = [0.10, 0.20, 0.30]   # fração dos candles mais confiantes (|p - 0.5|)
 calibration_bins = 10
