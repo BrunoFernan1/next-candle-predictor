@@ -95,6 +95,14 @@ def test_compute_reports_both_sources_and_skew(engine, data):
     assert r["fontes"]["registrado"]["horizontes"]["1"]["n"] <= 5
 
 
+def test_one_week_has_no_interval_and_no_verdict(engine, data):
+    model = rule_model()
+    model.trained_until = "2026-10-09 21:00:00"                # sobra só a última semana da base sintética
+    h1 = performance.compute(model, engine, data)["fontes"]["reconstruido"]["horizontes"]["1"]
+    assert h1["semanas"] == 1 and h1["diferenca"]["p_valor"] is None and h1["diferenca"]["ic95_inf"] is None
+    assert not h1["diferenca"]["significativo_melhor"] and not h1["diferenca"]["significativo_pior"]
+
+
 def test_compute_without_new_candles(engine, data):
     model = rule_model()
     model.trained_until = str(data["datetime"].max())

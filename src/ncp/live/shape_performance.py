@@ -17,14 +17,13 @@ from ncp.data import bronze
 from ncp.features.target import output_label, target_column, target_spec
 from ncp.live import candle_predictions
 from ncp.live.model_loader import LiveCandleModel
-from ncp.live.performance import clean
+from ncp.live.performance import MIN_WEEKS, clean
 from ncp.training.dataset import load_training_data, model_features, purge_candles
 from ncp.training.metrics import block_bootstrap_diff, pinball, quantile_metrics
 from ncp.training.pyfunc_model import shape_column
 from ncp.training.run_baselines import fit_model, model_columns, scheme_from_name, week_block
 
 SOURCES = ("reconstruido", "registrado")
-MIN_WEEKS = 2   # bootstrap por semanas precisa de pelo menos 2 semanas para variar
 
 
 def reconstruct(model: LiveCandleModel, data: pd.DataFrame, after: pd.Timestamp) -> pd.DataFrame:
