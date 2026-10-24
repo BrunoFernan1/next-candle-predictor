@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 
 from ncp.config import PROJECT_ROOT, get_settings
 from ncp.data import bronze
-from ncp.live import candle_predictions, performance, predictions, structure
+from ncp.live import candle_predictions, performance, predictions, shape_performance, structure
 from ncp.live.feed import LiveFeed, candle_dict
 from ncp.live.model_loader import LiveCandleModel, LiveModel, load_candle_model, load_champion, mlflow_available
 
@@ -172,6 +172,32 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
             if perf_cache.get("key") != key:
                 perf_cache.update(key=key, report=performance.compute(model, engine))
             report = perf_cache["report"]
+        uri = os.environ.get("MLFLOW_TRACKING_URI")
+        ref = report.get("referencia") or {}
+        link = (f"{uri}/#/experiments/{ref['experiment_id']}/runs/{ref['run_id']}"
+                if uri and ref.get("run_id") else None)
+        return {"ok": True, **report, "mlflow_link": link, "mlflow_online": mlflow_available(uri, timeout=0.5)}
+
+    shape_cache: dict = {}
+
+    @app.get("/api/shape_performance")
+    def get_shape_performance():
+        """Guia Desempenho do formato do candle (mesmas fontes e regras da direção; ver ncp.live.shape_performance)."""
+        feed = holder["feed"]
+        m = feed.candle_model
+        if m is None:
+            return {"ok": False, "error": feed.state.candle_model.get("error") or "Modelo do formato do candle indisponível."}
+        with engine.connect() as con:   # recalcula só quando chega candle novo ou previsão nova/resolvida
+            key = (m.version,
+                   con.execute(sqlalchemy.text(f"SELECT max(datetime) FROM {bronze_table}")).scalar(),
+                   con.execute(sqlalchemy.text(f"SELECT count(*) FROM {feed.candle_table}")).scalar(),
+                   con.execute(sqlalchemy.text(
+                       f"SELECT count(*) FROM {feed.candle_table} WHERE "
+                       + " OR ".join(f"status_{o} = '{candle_predictions.STATUS_PENDING}'" for o in m.outputs))).scalar())
+        with perf_lock:
+            if shape_cache.get("key") != key:
+                shape_cache.update(key=key, report=shape_performance.compute(m, engine))
+            report = shape_cache["report"]
         uri = os.environ.get("MLFLOW_TRACKING_URI")
         ref = report.get("referencia") or {}
         link = (f"{uri}/#/experiments/{ref['experiment_id']}/runs/{ref['run_id']}"

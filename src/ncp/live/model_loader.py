@@ -76,12 +76,19 @@ class LiveCandleModel:
     source: str
     warnings: list[str] = field(default_factory=list)
     sequence_length: int = 1
+    recipe: str | None = None
+    reference: dict | None = None                # métricas fora da amostra da versão (holdout ou retreino)
+    tags: dict = field(default_factory=dict)
+
+    def predict_all(self, features: pd.DataFrame) -> pd.DataFrame:
+        """Colunas <saída>_q<q> (% do fechamento) para cada linha (índice = o das linhas de entrada)."""
+        return self.pyfunc.predict(typed_input(self.pyfunc, features[self.feature_columns]))
 
     def predict(self, features: pd.DataFrame) -> dict[str, list[float]]:
         """{saída: [quantis em % do fechamento]} da última linha."""
         from ncp.training.pyfunc_model import shape_column
 
-        out = self.pyfunc.predict(typed_input(self.pyfunc, features[self.feature_columns])).iloc[-1]
+        out = self.predict_all(features).iloc[-1]
         return {o: [float(out[shape_column(o, q)]) for q in self.quantiles] for o in self.outputs}
 
 
@@ -109,7 +116,17 @@ def _describe(client: MlflowClient, mv) -> dict:
         return {"recipe": None, "reference": None, "describe_error": str(e)}
 
 
-def _download_champion(client: MlflowClient, name: str, alias: str, root: Path) -> dict:
+def _describe_candle(client: MlflowClient, mv) -> dict:
+    """Receita e referência (holdout ou retreino) de uma versão do formato do candle."""
+    from ncp.training.registry import candle_reference
+
+    try:
+        return {"recipe": mv.tags.get("receita"), "reference": candle_reference(client, mv)}
+    except Exception as e:
+        return {"recipe": mv.tags.get("receita"), "reference": None, "describe_error": str(e)}
+
+
+def _download_champion(client: MlflowClient, name: str, alias: str, root: Path, describe=None) -> dict:
     mv = client.get_model_version_by_alias(name, alias)
     version = str(mv.version)
     target = root / f"v{version}"
@@ -118,13 +135,13 @@ def _download_champion(client: MlflowClient, name: str, alias: str, root: Path) 
         shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir(parents=True)
         mlflow.artifacts.download_artifacts(artifact_uri=f"models:/{name}/{version}", dst_path=str(tmp))
-        meta = {"version": version, "tags": dict(mv.tags)} | _describe(client, mv)
+        meta = {"version": version, "tags": dict(mv.tags)} | (describe or _describe)(client, mv)
         (tmp / META_FILE).write_text(json.dumps(meta, indent=2), encoding="utf-8")
         shutil.rmtree(target, ignore_errors=True)
         tmp.rename(target)
     else:   # com o MLflow ligado, renova tags (ex.: champion_desde), receita e referência da cópia local
         meta = json.loads((target / META_FILE).read_text(encoding="utf-8"))
-        described = _describe(client, mv)
+        described = (describe or _describe)(client, mv)
         meta |= {"tags": dict(mv.tags)} | (described if described.get("reference") else {})
         (target / META_FILE).write_text(json.dumps(meta, indent=2), encoding="utf-8")
     for old in root.glob("v*"):   # só a cópia do champion atual fica em disco
@@ -192,7 +209,8 @@ def load_candle_model() -> tuple[LiveCandleModel | None, str | None]:
             client = MlflowClient()
             if settings["mlflow"]["champion_alias"] not in client.get_registered_model(name).aliases:
                 return None, f"{name} ainda não tem champion (promova com promote_model.bat <versão> --alvo {target})."
-            meta, source = _download_champion(client, name, settings["mlflow"]["champion_alias"], root), "mlflow"
+            meta = _download_champion(client, name, settings["mlflow"]["champion_alias"], root, _describe_candle)
+            source = "mlflow"
         else:
             meta, source = _local_copy(root), "cópia local"
             warnings.append("MLflow indisponível: usando a cópia local do modelo do formato do candle.")
@@ -205,7 +223,8 @@ def load_candle_model() -> tuple[LiveCandleModel | None, str | None]:
             proven_edge=meta["tags"].get("vence_todas_linhas_de_base", "False") == "True",
             trained_until=meta["tags"].get("treinado_ate", "?"), feature_columns=list(inner.feature_columns),
             target=inner.target_name, outputs=list(inner.models_by_output), quantiles=list(inner.quantiles),
-            source=source, warnings=warnings), None
+            source=source, warnings=warnings, recipe=meta.get("recipe"), reference=meta.get("reference"),
+            tags=meta["tags"]), None
     except Exception as e:
         return None, f"Modelo do formato do candle indisponível: {e}"
 

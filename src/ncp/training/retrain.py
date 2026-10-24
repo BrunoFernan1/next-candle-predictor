@@ -8,8 +8,11 @@
 4. Treina a receita com todos os dados e registra como `challenger`. Promoção continua MANUAL.
 5. Simula a limpeza de modelos (nada é apagado).
 
-Recusa rodar se não houver mês completo novo desde o `treinado_ate` do champion (--force ignora).
+Desde a etapa 7c também retreina o champion do formato do candle (ncp.training.target_retrain), na mesma
+rodada e com a mesma bronze atualizada; cada modelo é avaliado e registrado separadamente, e erro em um não
+impede o outro. Cada modelo só retreina se houver mês completo novo desde o seu `treinado_ate` (--force ignora).
 """
+import traceback
 import argparse
 from datetime import datetime
 
@@ -148,32 +151,71 @@ def retrain(client: MlflowClient, champion, data: pd.DataFrame, now: pd.Timestam
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Retreino mensal do champion (registra challenger).")
+    parser = argparse.ArgumentParser(description="Retreino mensal dos champions (direção e formato do candle; registra challengers).")
     parser.add_argument("--force", action="store_true", help="roda mesmo sem mês completo novo")
     parser.add_argument("--sem-atualizar", action="store_true", help="não lê o MT5 (bronze já atualizada)")
     args = parser.parse_args()
 
     from ncp.live.feed import server_now
     from ncp.data import update
+    from ncp.training import target_retrain
 
     s = get_settings()
     check_mlflow(s["retrain"]["experiment_name"])
     client = MlflowClient()
-    name = s["mlflow"]["registered_model_name"]
-    champion = client.get_model_version_by_alias(name, s["mlflow"]["champion_alias"])
     now = server_now(s["market"]["server_timezone"])
-    trained_until = pd.Timestamp(champion.tags.get("treinado_ate"))
-    if not has_new_month(trained_until, now) and not args.force:
-        raise SystemExit(f"Nenhum mês completo novo desde o treino do champion v{champion.version} "
-                         f"(treinado até {trained_until}; último mês completo: {last_complete_month(now)}). "
-                         "Use --force para retreinar mesmo assim.")
+    name = s["mlflow"]["registered_model_name"]
+    jobs = [("direção", name, client.get_model_version_by_alias(name, s["mlflow"]["champion_alias"]), None)]
+    jobs += [(f"formato do candle ({t})", n, champ, t) for t, n, champ in target_retrain.candle_champions(client)]
+    due = []
+    for label, model_name, champion, target in jobs:
+        trained_until = pd.Timestamp(champion.tags.get("treinado_ate"))
+        if has_new_month(trained_until, now) or args.force:
+            due.append((label, model_name, champion, target))
+        else:
+            print(f"{label}: nenhum mês completo novo desde o treino do champion v{champion.version} "
+                  f"(treinado até {trained_until}; último mês completo: {last_complete_month(now)}).")
+    if not due:
+        raise SystemExit("Nada a retreinar. Use --force para retreinar mesmo assim.")
 
     if not args.sem_atualizar:
         update.run(full=False)
-    data = load_training_data()
-    out = retrain(client, champion, data, now, s["retrain"]["folds"])
-
     pd.set_option("display.width", 200)
+    for label, model_name, champion, target in due:
+        print(f"\n################ Retreino: {label} (champion v{champion.version}) ################")
+        try:
+            if target is None:
+                report_direction(retrain(client, champion, load_training_data(), now, s["retrain"]["folds"]), s)
+            else:
+                report_candle(target_retrain.retrain_candle(client, target, model_name, champion,
+                                                            target_retrain.load_data(target), now, s["retrain"]["folds"]))
+        except Exception:
+            traceback.print_exc()
+            print(f"ERRO no retreino de {label}: nada foi registrado para ele; os outros modelos seguem.")
+    print("\n=== Simulação de limpeza (nada foi apagado) ===")
+    cleanup_report(client, s, apply=False)
+
+
+def report_candle(out: dict) -> None:
+    from ncp.features.target import output_label
+
+    t = out["target"]
+    table = pd.DataFrame(out["results"]).T
+    cols = [f"pinball_{output_label(o)}" for o in t.outputs] + ["pinball_media", "dentro_faixa_media"]
+    print("\n=== Mini walk-forward (modelo calibrado x linhas de base): métricas ===")
+    print(table[[c for c in cols if c in table]].to_string(float_format=lambda v: f"{v:.5f}"))
+    print("\n=== Significância (modelo - rival; negativo = modelo melhor) ===")
+    print(out["sig"].to_string(index=False, float_format=lambda v: f"{v:.5f}"))
+    print(f"\nModelo vence as linhas de base no mini walk-forward: {out['passed']} | calibração: {out['calibration']}")
+    if out["previous_challenger"] is not None:
+        print(f"AVISO: o challenger anterior (v{out['previous_challenger']}) perdeu o alias.")
+    print(f"Registrado: {out['name']} v{out['version']} -> alias 'challenger' (treinado até {out['trained_until']}) "
+          f"| run {out['run_id']}")
+    print(f"Para usar no app: scripts\\promote_model.bat {out['version']} --alvo {t.name} e reinicie o app.")
+
+
+def report_direction(out: dict, s: dict) -> None:
+    name = s["mlflow"]["registered_model_name"]
     print("\n=== Mini walk-forward: métricas ===")
     print(pd.DataFrame({c: r[0] for c, r in out["results"].items()}).T[
         ["logloss_n1", "logloss_n2", "logloss_n3", "logloss_media", "auc_media"]].to_string(float_format=lambda v: f"{v:.5f}"))
@@ -184,9 +226,7 @@ def main() -> None:
         print(f"AVISO: o challenger anterior (v{out['previous_challenger']}) perdeu o alias.")
     print(f"Registrado: {name} v{out['version']} -> alias '{s['mlflow']['challenger_alias']}' "
           f"(treinado até {out['trained_until']}) | run {out['run_id']}")
-    print(f"Para usar no app: scripts\\promote_model.bat {out['version']} e reinicie o app.\n")
-    print("=== Simulação de limpeza (nada foi apagado) ===")
-    cleanup_report(client, s, apply=False)
+    print(f"Para usar no app: scripts\\promote_model.bat {out['version']} e reinicie o app.")
 
 
 if __name__ == "__main__":

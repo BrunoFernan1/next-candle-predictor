@@ -66,7 +66,8 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
 
 ## Fases
 0 Base · 1 Dados · 2 Features + target · 3 Validação + linhas de base ·
-4 App ao vivo (com linha de base) · 5 Deep learning · 6 Guia Desempenho + retreino
+4 App ao vivo (com linha de base) · 5 Deep learning · 6 Guia Desempenho + retreino ·
+Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7b gráfico, 7c Desempenho + retreino)
 
 ## Comandos
 - Ambiente: `venv\Scripts\python.exe -m pip install -r requirements.txt` e `pip install -e .`
@@ -132,7 +133,13 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
   em `data/live_model/ger40_h1_candle/`) e, a cada candle fechado, prevê com a MESMA linha de features da
   direção; log em `predictions_ger40_h1_candle_n1` (uma por candle/versão; `real_*` resolvido pelo mesmo
   `TargetSpec.compute` do treino) e `GET /api/candle_predictions`. Sem esse modelo (ou com falha nele), a
-  direção segue normal com aviso. Ainda sem visual no gráfico (7b) e sem retreino/Desempenho (7c).
+  direção segue normal com aviso.
+- Visual do formato do candle (7b): plugin `ShapeBands` (primitive do Lightweight Charts, em `app.js`) desenha
+  na posição do candle previsto a faixa de 80% da máxima e da mínima (lavado neutro `--ghost-wash`, sem cor de
+  direção) e as medianas (traços), ATRÁS dos candles; medianas também como rótulos "máx/mín" no eixo de preço.
+  Botões "Formato": "Próximo candle" (ligado) e "Faixas anteriores" (localStorage `ncp.shape`); a leitura sob o
+  cursor mostra a faixa prevista para o candle e, se resolvido, o real com ✓ dentro / ✗ fora. Card "Próximo
+  candle" (pontos e níveis) e chip "Formato"; o card/chip/aviso do modelo de direção passaram a dizer "Direção".
 - Marcadores de estrutura (Brooks) no gráfico do app: botões "Estrutura" (`GET /api/structure`,
   `ncp.live.structure`) usam as MESMAS funções das features; servem para o usuário conferir as regras.
 - Testes: `venv\Scripts\python.exe -m pytest`.
@@ -150,7 +157,8 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
   (acumulados da sessão ficam errados, sem virar NaN, se a leitura começar no meio do dia).
 - Promoção: `scripts\promote_model.bat <versão>` (move `champion`, marca o anterior com tag
   `ex_champion`; preferir ao alias manual na UI, que não deixa histórico).
-- Retenção: `scripts\cleanup_models.bat` (simula) / `--apply`. Mantém champion, challenger,
+- Retenção: `scripts\cleanup_models.bat` (simula) / `--apply` (modelo de direção e modelos dos alvos, ex.:
+  `ger40_h1_candle`). Mantém champion, challenger,
   os `models.retention.keep_ex_champions` (=2) últimos ex-champions e versões com tag
   `manter=true`; apaga só os arquivos de modelo das demais (runs e métricas ficam).
   Apaga o cache `data/walk_forward/*.pkl` só se o holdout daquele walk-forward já rodou.
@@ -180,6 +188,16 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
   `retreino_vence_linhas_de_base` e `referencia_*`; no fim simula a limpeza. Recusa se não houver mês
   completo novo desde o `treinado_ate` do champion (`--force` ignora; `--sem-atualizar` pula o MT5).
   Promoção continua manual (`promote_model.bat`) e vale ao reiniciar o app.
+  Desde a 7c (2026-10-24) a mesma rodada retreina também o champion do formato do candle
+  (`ncp.training.target_retrain`): mini walk-forward com o modelo CALIBRADO x as 4 linhas de base do alvo (nos
+  meses em que a calibração tem histórico), treino com todos os dados, calibração recalculada com os últimos
+  `calibration_months` meses do mini walk-forward, `challenger` de `ger40_h1_candle` (tags `referencia_*` com
+  prefixo `modelo`). Cada modelo tem a sua regra de mês novo; erro em um não impede o outro.
+- Guia Desempenho do formato do candle (7c): seletor "Direção | Formato do candle" (`app/web/shape_perf.js`,
+  `GET /api/shape_performance`, `ncp.live.shape_performance`): mesmas fontes (reconstruído/registrado) e skew;
+  pinball modelo x `performance.candle_baseline` (sazonal, treinada até `treinado_ate`), diferença com bootstrap
+  por semanas (intervalo e veredito SÓ com 2+ semanas), % dentro da faixa, erro da mediana e largura em pontos,
+  calibração por quantil e referência do holdout/retreino (`registry.candle_reference`).
 - uvicorn precisa do pacote `websockets` para o WebSocket (o TestClient não detecta a falta).
 - Holdout é fixo a partir de 2026-04-01 (`validation.holdout_start`); nunca mover.
 - Dados após 2026-10-16 (fim do holdout) servem para a avaliação ao vivo.

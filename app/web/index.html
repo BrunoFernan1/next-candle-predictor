@@ -23,7 +23,8 @@
       <span class="chip" id="chip-app"><span class="dot"></span><span class="chip-label">App</span><span class="chip-value">conectando…</span></span>
       <span class="chip" id="chip-mt5"><span class="dot"></span><span class="chip-label">MT5</span><span class="chip-value">—</span></span>
       <span class="chip" id="chip-market"><span class="dot"></span><span class="chip-label">Mercado</span><span class="chip-value">—</span></span>
-      <span class="chip" id="chip-model"><span class="dot"></span><span class="chip-label">Modelo</span><span class="chip-value">—</span></span>
+      <span class="chip" id="chip-model"><span class="dot"></span><span class="chip-label">Direção</span><span class="chip-value">—</span></span>
+      <span class="chip" id="chip-shape"><span class="dot"></span><span class="chip-label">Formato</span><span class="chip-value">—</span></span>
     </div>
     <div class="clock" title="Horário do servidor MT5 (Europe/Berlin), o mesmo exibido no gráfico do MT5">
       <span class="clock-label">Servidor</span><span id="clock" class="tabular">--:--:--</span>
@@ -32,7 +33,7 @@
 
   <div id="banner" class="banner" hidden>
     <svg class="banner-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 21h20L12 3Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v5M12 18v.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-    <div><strong>Modelo sem vantagem comprovada.</strong> <span id="banner-text"></span></div>
+    <div><strong>Modelo de direção sem vantagem comprovada.</strong> <span id="banner-text"></span></div>
   </div>
 
   <nav class="tabs" role="tablist">
@@ -58,6 +59,7 @@
           <span><i class="lg-status good">✓</i>acerto</span>
           <span><i class="lg-status bad">✗</i>erro</span>
           <span><i class="lg-status pending">●</i>pendente</span>
+          <span title="Faixa onde devem cair 8 em cada 10 máximas (acima) e mínimas (abaixo) do candle; traços = medianas"><i class="lg-ghost" aria-hidden="true"></i>faixa prevista (80%)</span>
         </div>
       </div>
       <div class="struct-bar" role="group" aria-label="Marcadores de estrutura (Al Brooks), para conferir as regras das features">
@@ -69,8 +71,13 @@
         <button class="tg" data-k="pattern" aria-pressed="false" title="ii, ioi e oo (inside/outside)">ii · ioi · oo</button>
         <button class="tg" data-k="rev" aria-pressed="false" title="Barra de reversão de alta: corpo de alta, cauda inferior ≥ 1/3 da barra e fechamento no terço superior (de baixa: o espelho)">Reversão</button>
         <button class="tg" data-k="ema" aria-pressed="false" title="EMA20 do H1 (referência das barras de gap)">EMA20</button>
+        <span class="struct-sep" aria-hidden="true"></span>
+        <span class="struct-label" title="Máxima e mínima previstas para o candle (modelo do formato do candle)">Formato</span>
+        <button class="tg" data-s="next" aria-pressed="true" title="Faixa prevista da máxima e da mínima do próximo candle, na posição dele">Próximo candle</button>
+        <button class="tg" data-s="past" aria-pressed="false" title="Faixas previstas nos candles anteriores, para conferir quantas máximas e mínimas caíram dentro">Faixas anteriores</button>
       </div>
       <div id="ro-struct" class="ro-pred ro-struct" hidden></div>
+      <div id="ro-shape" class="ro-pred ro-shape" hidden></div>
       <div id="ro-pred" class="ro-pred" hidden></div>
       <div id="chart" class="chart" aria-label="Gráfico de candles do Ger40 H1"></div>
       <div class="chart-foot">Marcadores só nas previsões entre as <b>10% mais confiantes</b>. Horário do servidor (Berlim), igual ao MT5.</div>
@@ -79,7 +86,17 @@
     <aside class="side">
       <section class="card">
         <div class="card-head">
-          <h2>Previsão atual</h2>
+          <h2>Próximo candle</h2>
+          <span class="card-sub" id="shape-sub">—</span>
+        </div>
+        <div id="shape-body"></div>
+        <p class="hint">Máxima e mínima do próximo candle em relação ao fechamento do candle de referência: <b>mediana</b> e faixa
+          onde devem cair <b>8 em cada 10</b> candles. Não prevê para onde o preço fecha.</p>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Direção</h2>
           <span class="card-sub" id="pred-sub">—</span>
         </div>
         <div id="pred-body"></div>
@@ -103,6 +120,12 @@
 
   <main class="perf" id="view-perf" role="tabpanel" hidden>
     <div class="perf-filters">
+      <div class="seg" role="radiogroup" aria-label="Modelo">
+        <button class="seg-btn active" role="radio" aria-checked="true" data-model="direcao"
+          title="Probabilidade de o fechamento subir em +1, +2 e +3 candles">Direção</button>
+        <button class="seg-btn" role="radio" aria-checked="false" data-model="formato"
+          title="Máxima, mínima e amplitude do próximo candle (faixa de 80%)">Formato do candle</button>
+      </div>
       <div class="seg" role="radiogroup" aria-label="Fonte das previsões">
         <button class="seg-btn active" role="radio" aria-checked="true" data-source="reconstruido"
           title="Previsões do champion para TODOS os candles fechados depois do treino, calculadas agora (nada é gravado)">Fora da amostra · todos os candles</button>
@@ -110,8 +133,10 @@
           title="Somente as previsões que o app mostrou ao vivo (log predictions)">Ao vivo · registradas</button>
       </div>
       <span class="perf-updated" id="perf-updated">—</span>
+      <span class="perf-updated" id="sp-updated" hidden>—</span>
     </div>
 
+    <div class="perf-group" id="perf-dir">
     <div id="perf-error" class="empty-state" hidden></div>
 
     <div id="perf-body" class="perf-body">
@@ -152,10 +177,46 @@
         </section>
       </div>
     </div>
+    </div>
+
+    <div class="perf-group" id="perf-shape" hidden>
+      <div id="sp-error" class="empty-state" hidden></div>
+      <div id="sp-body" class="perf-body">
+        <section class="card perf-summary">
+          <div class="card-head"><h2>Modelo do formato do candle</h2><span class="card-sub" id="sp-model-sub">—</span></div>
+          <dl class="facts" id="sp-facts"></dl>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>Métricas por saída</h2><span class="card-sub" id="sp-metrics-sub">—</span></div>
+          <div class="table-wrap"><table class="grid-table" id="sp-metrics"></table></div>
+          <p class="hint"><b>Pinball</b>: perda das faixas previstas (média dos quantis), em % do fechamento; menor é melhor.
+            <b>Diferença</b> = modelo − linha de base (negativo = modelo melhor), com intervalo de 95% por bootstrap de semanas,
+            que só existe com 2 semanas ou mais. <b>Dentro da faixa</b> deveria ficar perto de 80%. Erro e largura em pontos do índice.</p>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>Evolução</h2><span class="card-sub">diferença média acumulada de pinball (modelo − linha de base)</span></div>
+          <div class="viz-legend" id="sp-evo-legend"></div>
+          <div id="sp-evo-chart" class="evo-chart" aria-label="Evolução semanal da diferença de pinball por saída"></div>
+          <div id="sp-evo-empty" class="empty-state" hidden></div>
+          <details class="table-view"><summary>Ver como tabela</summary><div class="table-wrap"><table class="grid-table" id="sp-evo-table"></table></div></details>
+          <p class="hint">Abaixo de zero = o modelo foi melhor que a linha de base no acumulado até aquela semana.</p>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>Calibração das faixas</h2><span class="card-sub">fração do valor real abaixo de cada quantil previsto</span></div>
+          <div class="table-wrap"><table class="grid-table" id="sp-cal"></table></div>
+          <p class="hint">Bem calibrado = perto de 10% abaixo do quantil 10%, 50% abaixo da mediana, 90% abaixo do quantil 90% e 80% dentro da faixa.
+            Referência = o mesmo no holdout (ou no retreino que gerou a versão).</p>
+        </section>
+      </div>
+    </div>
   </main>
 
   <script src="/static/vendor/lightweight-charts.standalone.production.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/perf.js"></script>
+  <script src="/static/shape_perf.js"></script>
 </body>
 </html>

@@ -136,6 +136,7 @@ candle_target = "candle_n1"    # formato do próximo candle no app (etapa 7a): c
 # Guia Desempenho do app
 baseline = "taxa_constante__window_48m"   # rival ingênuo (melhor ingênuo da Fase 3), treinado até treinado_ate
 skew_tolerance = 1e-6                     # |p ao vivo - p reconstruída| acima disso = skew treino/ao vivo
+candle_baseline = "amplitude_hora__sem_peso"   # formato do candle (7c): sazonal, a linha de base mais forte no holdout
 
 [retrain]
 # Retreino mensal (scripts\retrain.bat): mini walk-forward da receita do champion + nova versão challenger

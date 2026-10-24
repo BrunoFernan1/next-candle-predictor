@@ -1,0 +1,164 @@
+"""Guia Desempenho do formato do candle (etapa 7c): métricas do champion do formato FORA DA AMOSTRA.
+
+As mesmas duas fontes da direção (ncp.live.performance):
+- reconstruído: previsões do mesmo modelo para TODOS os candles fechados depois de `treinado_ate`, calculadas
+  na hora com as features da base inteira (como no treino). Nada é gravado.
+- registrado: previsões que o app gravou ao vivo (predictions_<símbolo>_<tf>_<alvo>), da versão carregada.
+Onde as duas existem, a diferença mede o skew treino/ao vivo.
+
+Linha de base `performance.candle_baseline` (sazonal), treinada só com dados até `treinado_ate`. Perda =
+pinball (média dos quantis); também cobertura da faixa, fração abaixo de cada quantil e erros em pontos.
+"""
+import numpy as np
+import pandas as pd
+
+from ncp.config import get_settings
+from ncp.data import bronze
+from ncp.features.target import output_label, target_column, target_spec
+from ncp.live import candle_predictions
+from ncp.live.model_loader import LiveCandleModel
+from ncp.live.performance import clean
+from ncp.training.dataset import load_training_data, model_features, purge_candles
+from ncp.training.metrics import block_bootstrap_diff, pinball, quantile_metrics
+from ncp.training.pyfunc_model import shape_column
+from ncp.training.run_baselines import fit_model, model_columns, scheme_from_name, week_block
+
+SOURCES = ("reconstruido", "registrado")
+MIN_WEEKS = 2   # bootstrap por semanas precisa de pelo menos 2 semanas para variar
+
+
+def reconstruct(model: LiveCandleModel, data: pd.DataFrame, after: pd.Timestamp) -> pd.DataFrame:
+    """datetime + <saída>_q<q> para cada candle > after."""
+    rows = data[data["datetime"] > after]
+    if rows.empty:
+        return pd.DataFrame({"datetime": pd.Series(dtype="datetime64[ns]")})
+    out = model.predict_all(rows)
+    out.insert(0, "datetime", rows.loc[out.index, "datetime"].to_numpy())
+    return out.reset_index(drop=True)
+
+
+def registered(engine, table: str, model: LiveCandleModel) -> pd.DataFrame:
+    """datetime + <saída>_q<q> das previsões gravadas ao vivo pela versão carregada."""
+    df = candle_predictions.read_predictions(engine, table)
+    df = df[df["model_version"].astype(str) == str(model.version)]
+    cols = {candle_predictions.q_col(o, q): shape_column(o, q) for o in model.outputs for q in model.quantiles}
+    return df.rename(columns={"candle_datetime": "datetime"} | cols)[["datetime"] + list(cols.values())]
+
+
+def output_frame(preds: pd.DataFrame, data: pd.DataFrame, target, output: str) -> pd.DataFrame:
+    """Uma saída: datetime, y, colunas de quantil (target.pred_columns), close e a posição na base,
+    só onde o valor real já é conhecido."""
+    cols = {shape_column(output, q): qc for q, qc in zip(target.quantiles, target.pred_columns)}
+    merged = preds[["datetime"] + list(cols)].merge(data[["datetime", target_column(output), "close", "_pos"]],
+                                                    on="datetime", how="inner")
+    merged = merged[merged[target_column(output)].notna()]
+    return merged.rename(columns=cols | {target_column(output): "y"}).reset_index(drop=True)
+
+
+def baseline_models(data: pd.DataFrame, cutoff: pd.Timestamp, combo: str, target, feats) -> dict:
+    """Linha de base treinada só com o que existia até `cutoff` (sem os últimos candles da purga)."""
+    train = data[data["datetime"] <= cutoff]
+    train = train.iloc[: max(0, len(train) - purge_candles(target))]
+    model_name, scheme_name = combo.split("__")
+    return {o: fit_model(model_name, scheme_from_name(scheme_name), train, o, feats, cutoff, target)
+            for o in target.outputs}
+
+
+def points(frame: pd.DataFrame, Q: np.ndarray) -> dict:
+    """Erros em pontos do índice: |real - mediana| e largura da faixa (primeiro ao último quantil)."""
+    k = frame["close"].to_numpy() / 100
+    mid = Q.shape[1] // 2
+    return {"erro_mediana_pts": float(np.mean(np.abs(frame["y"].to_numpy() - Q[:, mid]) * k)),
+            "largura_pts": float(np.mean((Q[:, -1] - Q[:, 0]) * k))}
+
+
+def output_report(g: pd.DataFrame, base_Q: np.ndarray, target, settings) -> dict:
+    if not len(g):
+        return {"n": 0}
+    rep = settings["report"]
+    alpha = rep["significance_level"]
+    y, Q = g["y"].to_numpy(), g[target.pred_columns].to_numpy()
+    weeks = int(week_block(g["datetime"]).nunique())
+    diff = block_bootstrap_diff(pinball(y, Q, target.quantiles), pinball(y, base_Q, target.quantiles),
+                                week_block(g["datetime"]), rep["bootstrap_resamples"])
+    if weeks < MIN_WEEKS:   # uma semana só: a reamostragem por semanas não varia (intervalo e teste não existem)
+        diff |= {"ic95_inf": None, "ic95_sup": None, "p_valor": None}
+    return {
+        "n": int(len(g)),
+        "semanas": weeks,
+        "modelo": quantile_metrics(y, Q, target.quantiles) | points(g, Q),
+        "linha_de_base": quantile_metrics(y, base_Q, target.quantiles) | points(g, base_Q),
+        "diferenca": diff | {"significativo_melhor": diff["p_valor"] is not None and diff["p_valor"] < alpha
+                                                     and diff["diff_media"] < 0,
+                             "significativo_pior": diff["p_valor"] is not None and diff["p_valor"] > 1 - alpha
+                                                   and diff["diff_media"] > 0},
+    }
+
+
+def evolution(frames: dict, target) -> dict:
+    """Diferença ACUMULADA de pinball (modelo - linha de base) semana a semana, por saída (abaixo de 0 = modelo melhor)."""
+    out = {}
+    for o, (g, base_Q) in frames.items():
+        if not len(g):
+            continue
+        y = g["y"].to_numpy()
+        d = pd.DataFrame({"week": pd.to_datetime(g["datetime"]).dt.to_period("W-SUN").dt.start_time,
+                          "d": pinball(y, g[target.pred_columns].to_numpy(), target.quantiles)
+                          - pinball(y, base_Q, target.quantiles)})
+        weekly = d.groupby("week")["d"].agg(["sum", "size"])
+        cum = weekly["sum"].cumsum() / weekly["size"].cumsum()
+        out[o] = [{"time": w.strftime("%Y-%m-%d"), "value": float(v)} for w, v in cum.items()]
+    return out
+
+
+def skew_check(rec: pd.DataFrame, reg: pd.DataFrame, columns, tol: float) -> dict:
+    both = reg.merge(rec, on="datetime", suffixes=("_reg", "_rec"))
+    if both.empty:
+        return {"n": 0, "ok": None, "max_diff": None}
+    worst = max(float(np.abs(both[f"{c}_reg"] - both[f"{c}_rec"]).max()) for c in columns)
+    return {"n": int(len(both)), "ok": worst <= tol, "max_diff": worst, "tolerancia": tol}
+
+
+def compute(model: LiveCandleModel, engine=None, data: pd.DataFrame | None = None) -> dict:
+    s = get_settings()
+    perf = s["performance"]
+    target = target_spec(model.target)
+    engine = engine or bronze.get_engine()
+    table = candle_predictions.candle_table(s["market"]["symbol"], s["market"]["timeframe"], model.target)
+    candle_predictions.ensure_table(engine, table, model.outputs, model.quantiles)
+    if data is None:
+        data = load_training_data(bronze.read_bronze(engine, bronze.bronze_table(s["market"]["symbol"],
+                                                                                 s["market"]["timeframe"])), target=target)
+    data = data.assign(_pos=np.arange(len(data)))
+    cutoff = pd.Timestamp(model.trained_until)
+    feats = model_features(data)
+    base = baseline_models(data, cutoff, perf["candle_baseline"], target, feats)
+
+    rec = reconstruct(model, data, cutoff)
+    reg = registered(engine, table, model)
+    columns = [shape_column(o, q) for o in model.outputs for q in model.quantiles]
+    report = {
+        "versao": model.version, "treinado_ate": model.trained_until, "receita": model.recipe,
+        "vantagem_comprovada": model.proven_edge, "linha_de_base": perf["candle_baseline"],
+        "calibracao_periodo": model.tags.get("calibracao_periodo"), "alvo": model.target,
+        "saidas": [{"saida": o, "rotulo": output_label(o)} for o in model.outputs], "quantis": model.quantiles,
+        "dados_ate": data["datetime"].max().strftime("%Y-%m-%d %H:%M:%S"),
+        "previsoes": {"reconstruido": int(len(rec)), "registrado": int(len(reg))},
+        "skew": skew_check(rec, reg, columns, perf["skew_tolerance"]),
+        "referencia": model.reference, "fontes": {},
+    }
+    for name, preds in (("reconstruido", rec), ("registrado", reg)):
+        frames = {}
+        for o in model.outputs:
+            g = output_frame(preds, data, target, o) if len(preds) else pd.DataFrame()
+            if len(g):
+                rows = data.iloc[g["_pos"].to_numpy()]
+                base_Q = base[o].predict_matrix(rows[model_columns(base[o], feats)])
+            else:
+                base_Q = np.empty((0, len(target.quantiles)))
+            frames[o] = (g, base_Q)
+        report["fontes"][name] = {
+            "saidas": {o: output_report(g, base_Q, target, s) for o, (g, base_Q) in frames.items()},
+            "evolucao": evolution(frames, target),
+        }
+    return clean(report)
