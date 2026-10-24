@@ -125,6 +125,10 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
 - Experimento C (`direcao_longa`: direção binária em n = 4, 6, 8, 12 e "fim_dia", RF sem peso, 24 folds,
   2026-10-24): NÃO venceu as linhas de base em nenhuma saída (log-loss média 0,68936 x 0,68905 persistência
   e 0,68910 taxa constante; nenhuma diferença significativa). Não segue no funil.
+- Experimento B (`direcao_3c`: baixa/neutro/alta, ~33% neutros, RF sem peso, 24 folds, 2026-10-24): a log-loss
+  de 3 classes venceu as linhas de base (−0,036, p = 0), mas a decomposição mostrou que o ganho é TODO de acertar
+  "neutro x movimento" (tamanho; −0,033 a −0,036); a direção dado que houve movimento NÃO venceu (−0,0008 a
+  −0,0016, p = 0,065–0,14). Sem sinal de direção: não segue no funil (o tamanho já é coberto pelo candle_n123).
 - Sequência de 3 candles (`candle_n123`: máxima/mínima/amplitude de t+1..t+3 em relação ao close[t], mesmos
   parâmetros do candle_n1; 2026-10-24): venceu as 4 linhas de base nas 9 saídas no laboratório e no walk-forward
   completo; no HOLDOUT falhou só a amplitude de t+3 x sazonal (p = 0,125). Com OK do usuário (aprovação parcial),

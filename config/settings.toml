@@ -79,6 +79,14 @@ baseline_rivals = ["quantil_constante__sem_peso", "amplitude_anterior__sem_peso"
                    "amplitude_hora__sem_peso"]
 registered_model_name = "ger40_h1_candle"   # v2 (sequência); holdout aprovado só em parte (--aprovacao-parcial)
 
+[targets.direcao_3c]             # Experimento B (aprovado em 2026-10-24): baixa / neutro / alta, ~33% neutros
+family = "direcao_zona_morta"
+horizons = [1, 2, 3]
+# |movimento| <= k x amplitude média dos 20 candles até t é neutro. k = quantil 33% de |movimento| / referência,
+# medido SÓ com dados de 2019-01-22 a 2024-03 (antes dos folds do laboratório): neutros 32,9–33,7% no período testado
+dead_zone_multiples = [0.2155, 0.3168, 0.4080]
+reference_window = 20            # a mesma janela de referência aprovada no Experimento A
+
 [targets.direcao_longa]          # Experimento C (aprovado em 2026-10-24): direção em horizontes maiores
 family = "direcao"
 horizons = [4, 6, 8, 12, "fim_dia"]   # "fim_dia" = último fechamento do mesmo dia; receita e rivais = os de [lab]
