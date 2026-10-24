@@ -7,6 +7,9 @@
 
 Linha de base (`performance.baseline`): treinada só com dados até `treinado_ate`, ou seja,
 com a mesma informação que o modelo tinha.
+
+Intervalo e veredito da diferença só com pelo menos MIN_WEEKS semanas (aprovado em 2026-10-24): com uma
+semana só, a reamostragem por semanas não varia e o "intervalo" seria um ponto.
 """
 import math
 
@@ -24,6 +27,7 @@ from ncp.training.metrics import (block_bootstrap_diff, calibration_table, cover
 from ncp.training.run_baselines import fit_model, prediction_frame, scheme_from_name, week_block
 
 SOURCES = ("reconstruido", "registrado")
+MIN_WEEKS = 2   # bootstrap por semanas precisa de pelo menos 2 semanas para variar
 
 
 def clean(obj):
@@ -88,15 +92,20 @@ def horizon_report(g: pd.DataFrame, thresholds: dict, settings: dict) -> dict:
     y, p, pb = g["y"].to_numpy(), g["p"].to_numpy(), g["p_base"].to_numpy()
     hit = np.where(p > 0.5, y == 1, y == 0)
     ll_m, ll_b = row_logloss(y, p), row_logloss(y, pb)
+    weeks = int(week_block(g["datetime"]).nunique())
     diff = block_bootstrap_diff(ll_m, ll_b, week_block(g["datetime"]), rep["bootstrap_resamples"])
+    if weeks < MIN_WEEKS:
+        diff |= {"ic95_inf": None, "ic95_sup": None, "p_valor": None}
     return {
         "n": int(len(g)),
-        "semanas": int(week_block(g["datetime"]).nunique()),
+        "semanas": weeks,
         "modelo": probability_metrics(y, p) | {"acerto": float(hit.mean())},
         "linha_de_base": probability_metrics(y, pb),
         # mesma regra do treino: p_valor = fração das reamostragens em que o modelo NÃO é melhor
-        "diferenca": diff | {"significativo_melhor": diff["p_valor"] < alpha and diff["diff_media"] < 0,
-                             "significativo_pior": diff["p_valor"] > 1 - alpha and diff["diff_media"] > 0},
+        "diferenca": diff | {"significativo_melhor": diff["p_valor"] is not None and diff["p_valor"] < alpha
+                                                     and diff["diff_media"] < 0,
+                             "significativo_pior": diff["p_valor"] is not None and diff["p_valor"] > 1 - alpha
+                                                   and diff["diff_media"] > 0},
         "cobertura": coverage_by_thresholds(y, p, g["close"], g["future_close"], g["cost_points"],
                                             thresholds).to_dict("records"),
         "calibracao": calibration(y, p, rep["calibration_bins"]),

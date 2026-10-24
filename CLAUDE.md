@@ -122,6 +122,9 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   venceu as 4 linhas de base com significância no laboratório (24 folds), no walk-forward completo
   (63 folds, todos os anos) e no HOLDOUT (2026-10-24, run `holdout_candle_n1_20261024-1339`). É o primeiro
   alvo com vantagem comprovada.
+- Experimento C (`direcao_longa`: direção binária em n = 4, 6, 8, 12 e "fim_dia", RF sem peso, 24 folds,
+  2026-10-24): NÃO venceu as linhas de base em nenhuma saída (log-loss média 0,68936 x 0,68905 persistência
+  e 0,68910 taxa constante; nenhuma diferença significativa). Não segue no funil.
 - Registro de alvos (etapa 7a, MLflow rodando): `scripts\registrar_alvo.bat --alvo candle_n1`
   (`ncp.training.target_register`): exige holdout aprovado; treina até `holdout_end`; calibração FIXA com
   as previsões fora da amostra dos `calibration_months` meses até o fim do treino; registra

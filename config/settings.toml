@@ -66,6 +66,10 @@ baseline_rivals = ["quantil_constante__sem_peso", "amplitude_anterior__sem_peso"
                    "amplitude_hora__sem_peso"]
 registered_model_name = "ger40_h1_candle"   # etapa 7a: scripts\registrar_alvo.bat --alvo candle_n1
 
+[targets.direcao_longa]          # Experimento C (aprovado em 2026-10-24): direção em horizontes maiores
+family = "direcao"
+horizons = [4, 6, 8, 12, "fim_dia"]   # "fim_dia" = último fechamento do mesmo dia; receita e rivais = os de [lab]
+
 [storage]
 sqlite_path = "data/database/database.db"
 

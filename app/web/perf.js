@@ -113,8 +113,9 @@
     ].map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
   }
 
-  function verdict(d) {
+  function verdict(d, weeks) {
     if (!d) return status("idle", "–", "sem dados");
+    if (d.p_valor === null) return status("idle", "–", `${weeks} semana: sem intervalo ainda`, "O bootstrap por semanas precisa de pelo menos 2 semanas.");
     if (d.significativo_melhor) return status("good", "✓", "melhor (significativo)");
     if (d.significativo_pior) return status("bad", "✗", "pior (significativo)");
     return status("idle", "–", "sem diferença significativa");
@@ -138,8 +139,8 @@
       if (!h.n) return `<tr><td>${hname(n)}</td><td>0</td><td colspan="8" class="sub">sem resultados ainda</td></tr>`;
       return `<tr><td>${hname(n)}</td><td>${int(h.n)} <span class="ci">${h.semanas} sem.</span></td>
         <td>${num(m.logloss, 5)}</td><td>${num(b.logloss, 5)}</td>
-        <td>${signed(d.diff_media, 5)}<span class="ci">[${signed(d.ic95_inf, 5)}; ${signed(d.ic95_sup, 5)}]</span></td>
-        <td>${verdict(d)}</td><td>${num(m.auc, 3)}</td><td>${num(m.brier, 4)}</td><td>${pct(m.acerto)}</td>
+        <td>${signed(d.diff_media, 5)}${d.ic95_inf === null ? "" : `<span class="ci">[${signed(d.ic95_inf, 5)}; ${signed(d.ic95_sup, 5)}]</span>`}</td>
+        <td>${verdict(d, h.semanas)}</td><td>${num(m.auc, 3)}</td><td>${num(m.brier, 4)}</td><td>${pct(m.acerto)}</td>
         <td class="sub">${num(rm, 5)} · ${num(rb, 5)}</td></tr>`;
     }).join("") + "</tbody>";
   }
