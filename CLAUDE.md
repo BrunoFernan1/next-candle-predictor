@@ -5,8 +5,8 @@ em um gráfico de candlesticks. A decisão de operar é sempre do usuário, manu
 
 ## Regras invioláveis
 - MetaTrader5 é SOMENTE LEITURA: usar apenas initialize, terminal_info, symbol_select,
-  symbol_info, symbol_info_tick, copy_rates_*. NUNCA chamar order_send, order_check ou
-  qualquer função de negociação.
+  symbol_info, symbol_info_tick, symbols_get (autorizado em 2026-10-19), copy_rates_*.
+  NUNCA chamar order_send, order_check ou qualquer função de negociação.
 - Nunca inventar números (contagens, métricas, horários, limiares, hiperparâmetros).
   Todo número vem de execução real ou é proposto como opção para o usuário validar.
 - Pedir validação do usuário antes de criar ou recriar qualquer componente; mostrar o
@@ -71,11 +71,34 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
   segredos/URIs em `.env` (modelo em `.env.example`).
 - MLflow: `scripts\start_mlflow.bat` → UI em http://localhost:5000 (Ctrl+C para parar).
 - Dados: `scripts\update_data.bat` (incremental) ou `scripts\update_data.bat --full`
-  (MT5 aberto) → tabela `bronze_ger40_h1` + relatório de qualidade. Só candles FECHADOS
-  (start_pos=1): o último candle de sexta só entra na carga seguinte.
+  (MT5 aberto) → tabelas `bronze_ger40_h1` e `bronze_ger40_m30` (`data.extra_timeframes`) +
+  relatório de qualidade. Só candles FECHADOS (start_pos=1): o último candle de sexta só entra na
+  carga seguinte. M5/M15 ficaram fora (com maxbars = 100000 o MT5 só tem M5 desde 2025-02 e M15
+  desde 2021-12); H4/D1/W1 são agregados do H1 (conferido: idênticos aos candles do MT5).
 - Features: `scripts\build_features.bat` → tabela `features_ger40_h1` (inspeção) + contagem
   de targets. No código, sempre usar `ncp.features.build.build_features` / `build_dataset`.
   Modo ao vivo precisa da sessão inteira do candle + ≥ 10 candles antes (60 candles bastam).
+  Grupos OPCIONAIS (`groups=`; padrão = só o conjunto base de 50 features do champion), cada um com
+  prefixo próprio: `medias` (`ma_`: EMA20/SMA200 em M30/H1/H4/D1/W1, valor do candle em formação),
+  `diario` (`day_`), e os de price action do Brooks em `ncp.features.brooks`: `barras` (`bar_`),
+  `swings` (`swing_`), `micro_canais` (`mc_`), `pullbacks` (`pb_`), e os de outros ativos
+  (`ncp.features.cross_assets`, grupos em `features.cross_assets`: `eua`, `europa`, `cambio`,
+  `commodities`, `asia`, `cripto`; colunas `xa_<grupo>_<símbolo>_*`; bronzes H1 desses 11 ativos
+  carregadas pelo `update_data.bat`; candle do ativo ausente = feature vazia). Colunas de grupo podem ficar
+  vazias (ex.: SMA200 do W1 antes de 2020-12-07); `complete` olha só o conjunto base. O app ao vivo
+  ainda NÃO calcula grupos: quando um grupo for promovido, ajustar `live_feature_rows` (histórico
+  longo: SMA200 do W1 = 200 semanas) e o retreino (features da receita).
+- Laboratório de features (MLflow rodando): `scripts\lab.bat --experimentos medias diario medias+diario`
+  → receita `lab.recipe` com controle (conjunto base) x controle + grupos, nos `lab.folds` (=24)
+  últimos folds ANTES do holdout, + linhas de base ingênuas; experimento MLflow `ger40_h1_laboratorio`;
+  cache em `data/lab_cache/`. Funil: vencer o controle com significância nos 3 horizontes →
+  walk-forward completo → holdout → dados ao vivo (depois de 2026-10-16).
+  Resultado (2026-10-24, 15 experimentos): NENHUM grupo passou da 1ª etapa (controle 0,69054;
+  `medias` e a combinação dos 6 grupos de outros ativos pioraram com significância; os demais
+  empataram ou pioraram em n=1). Nenhum grupo promovido; próximo passo aprovado = mudar o target
+  (zona morta / horizontes maiores). Detalhes no MLflow `ger40_h1_laboratorio`.
+- Marcadores de estrutura (Brooks) no gráfico do app: botões "Estrutura" (`GET /api/structure`,
+  `ncp.live.structure`) usam as MESMAS funções das features; servem para o usuário conferir as regras.
 - Testes: `venv\Scripts\python.exe -m pytest`.
 - Linhas de base (MLflow rodando): `scripts\train_baselines.bat --stage walk-forward`
   (~3–3,5 h; retomável, cache em `data/walk_forward/`) e depois

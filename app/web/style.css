@@ -142,6 +142,20 @@ body {
   background: var(--surface-2); color: var(--text-secondary); font-size: 12px;
   display: flex; flex-wrap: wrap; gap: 4px 14px;
 }
+.struct-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 4px 8px; font-size: 12px; }
+.struct-label { color: var(--muted); margin-right: 2px; cursor: help; }
+.tg {
+  background: var(--surface); border: 1px solid var(--border); color: var(--muted); font: inherit;
+  padding: 4px 10px; border-radius: 999px; cursor: pointer;
+}
+.tg[aria-pressed="true"] { background: var(--surface-3); color: var(--text-primary); border-color: rgba(255, 255, 255, 0.22); }
+.tg:focus-visible, .tg-min input:focus-visible { outline: 2px solid var(--up); outline-offset: 2px; }
+.tg-min { color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
+.tg-min input {
+  width: 3.5em; background: var(--surface-2); color: var(--text-primary); border: 1px solid var(--border);
+  border-radius: 6px; padding: 3px 6px; font: inherit;
+}
+.ro-struct b { color: var(--text-primary); font-weight: 550; }
 .chart { flex: 1; min-height: 440px; position: relative; }
 .chart-foot { padding: 8px 4px 0; color: var(--muted); font-size: 12px; }
 .chart-foot b { color: var(--text-secondary); font-weight: 600; }

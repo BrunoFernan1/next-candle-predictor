@@ -2,7 +2,7 @@
 import pandas as pd
 
 
-def classify_gaps(df: pd.DataFrame, timeframe_hours: int = 1) -> pd.DataFrame:
+def classify_gaps(df: pd.DataFrame, timeframe_hours: float = 1) -> pd.DataFrame:
     """Retorna os saltos entre candles consecutivos maiores que 1 timeframe.
 
     Um salto é 'pausa de sessão' quando o candle anterior é o último do seu dia e o
@@ -23,13 +23,17 @@ def classify_gaps(df: pd.DataFrame, timeframe_hours: int = 1) -> pd.DataFrame:
     return gaps[["prev_datetime", "datetime", "delta_h", "kind"]]
 
 
-def quality_report(df: pd.DataFrame) -> dict:
+def timeframe_hours(timeframe: str) -> float:
+    return {"M": 1 / 60, "H": 1, "D": 24, "W": 168}[timeframe[0]] * int(timeframe[1:])
+
+
+def quality_report(df: pd.DataFrame, tf_hours: float = 1) -> dict:
     ohlc_bad = (
         (df["high"] < df[["open", "close"]].max(axis=1))
         | (df["low"] > df[["open", "close"]].min(axis=1))
         | (df["high"] < df["low"])
     )
-    gaps = classify_gaps(df)
+    gaps = classify_gaps(df, tf_hours)
     anomalies = gaps[gaps["kind"] == "anomalia"]
     return {
         "candles": len(df),
@@ -43,8 +47,8 @@ def quality_report(df: pd.DataFrame) -> dict:
     }
 
 
-def print_report(rep: dict) -> None:
-    print("\n=== Relatório de qualidade da bronze ===")
+def print_report(rep: dict, title: str = "bronze") -> None:
+    print(f"\n=== Relatório de qualidade: {title} ===")
     print(f"Candles: {rep['candles']} | {rep['inicio']} -> {rep['fim']}")
     print(f"Datetimes duplicados: {rep['datetimes_duplicados']}")
     print(f"Candles com OHLC inconsistente: {rep['ohlc_inconsistentes']}")
