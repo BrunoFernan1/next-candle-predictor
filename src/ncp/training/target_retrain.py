@@ -6,6 +6,8 @@ conformal com os `calibration_months` meses anteriores; ncp.training.calibration
 calibração tem histórico; as linhas de base, nesses mesmos meses. Depois treina com todos os dados, recalcula a
 calibração com as previsões fora da amostra dos últimos `calibration_months` meses do mini walk-forward e
 registra `challenger` de targets.<alvo>.registered_model_name. Promoção manual (promote_model.bat --alvo).
+O alvo vem da tag `alvo` do champion (o mesmo modelo registrado pode ter versões de alvos diferentes, ex.:
+candle_n1 e candle_n123); a aprovação por saída do holdout é herdada.
 """
 import mlflow
 import pandas as pd
@@ -17,7 +19,7 @@ from ncp.features.target import target_column, target_spec
 from ncp.training.calibration import conformal_shifts, rolling_calibration
 from ncp.training.dataset import load_training_data, model_features, purge_candles
 from ncp.training.pyfunc_model import CandleShapeModel
-from ncp.training.registry import RECIPE_TAG, REF_ORIGIN_TAG, REF_PREFIX_TAG, REF_RUN_TAG
+from ncp.training.registry import RECIPE_TAG, REF_ORIGIN_TAG, REF_PREFIX_TAG, REF_RUN_TAG, target_model_names
 from ncp.training.retrain import EDGE_TAG, ORIGIN, ORIGIN_TAG, RETRAIN_EDGE_TAG, last_complete_month, parse_recipe
 from ncp.training.run_baselines import evaluate, fit_model, log_tables, significance
 from ncp.training.splits import walk_forward_folds
@@ -26,18 +28,22 @@ from ncp.training.target_holdout import monthly_predictions
 MODEL = "modelo"
 
 
+INHERITED_TAGS = ("saidas_aprovadas_holdout", "saidas_nao_aprovadas", "aprovacao_parcial", "holdout_run_id")
+
+
 def candle_champions(client: MlflowClient) -> list[tuple]:
-    """[(alvo, nome registrado, versão champion)] dos alvos com modelo registrado e champion."""
+    """[(alvo, nome registrado, versão champion)] de cada modelo registrado dos alvos que tem champion; o alvo é o
+    da versão champion (tag `alvo`)."""
     s = get_settings()
     out = []
-    for target, cfg in s.get("targets", {}).items():
-        name = cfg.get("registered_model_name")
-        if not name:
-            continue
+    for name in target_model_names(s):
         try:
-            out.append((target, name, client.get_model_version_by_alias(name, s["mlflow"]["champion_alias"])))
+            champion = client.get_model_version_by_alias(name, s["mlflow"]["champion_alias"])
         except Exception:   # ainda não registrado ou sem champion
             continue
+        target = champion.tags.get("alvo") or next(t for t, cfg in s["targets"].items()
+                                                   if cfg.get("registered_model_name") == name)
+        out.append((target, name, champion))
     return out
 
 
@@ -108,7 +114,9 @@ def retrain_candle(client: MlflowClient, target_name: str, name: str, champion, 
             REF_RUN_TAG: run.info.run_id, REF_PREFIX_TAG: MODEL,
             REF_ORIGIN_TAG: f"retreino: {len(folds)} folds ({folds[0].test_month} a {folds[-1].test_month}), "
                             f"calibrado de {first}",
-        }
+            "retreino_saidas_aprovadas": ",".join(o for o in target.outputs
+                                                  if bool(sig[sig["horizonte"] == o]["significativo"].all())),
+        } | {k: champion.tags[k] for k in INHERITED_TAGS if k in champion.tags}
         for k, v in tags.items():
             client.set_model_version_tag(name, version, k, v)
 

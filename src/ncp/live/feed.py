@@ -100,6 +100,7 @@ class LiveFeed:
             self.candle_target = target_spec(candle_model.target)
             self.candle_table = candle_predictions.candle_table(self.symbol, self.timeframe, candle_model.target)
             candle_predictions.ensure_table(self.engine, self.candle_table, candle_model.outputs, candle_model.quantiles)
+        self.friday_last_hour = candle_predictions.friday_last_hour(bronze.read_bronze(self.engine, self.bronze_table))
         self.state = LiveState()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -165,6 +166,7 @@ class LiveFeed:
         self.publish({"type": "closed", "candles": [candle_dict(r) for _, r in closed.tail(3).iterrows()]})
 
         history = bronze.read_bronze(self.engine, self.bronze_table)
+        self.friday_last_hour = candle_predictions.friday_last_hour(history)
         if predictions.resolve(self.engine, self.pred_table, history, self.horizons):
             self.publish({"type": "predictions_updated"})
         if self.candle_model is not None and candle_predictions.resolve(self.engine, self.candle_table, history,
@@ -207,7 +209,8 @@ class LiveFeed:
         candle_predictions.insert_prediction(self.engine, self.candle_table, closed_dt, m.version, close, values,
                                              m.quantiles)
         self.state.latest_candle_prediction = candle_predictions.payload(
-            closed_dt.strftime("%Y-%m-%d %H:%M:%S"), m.version, close, values, m.quantiles, self.state.server_now)
+            closed_dt.strftime("%Y-%m-%d %H:%M:%S"), m.version, close, values, m.quantiles, self.state.server_now,
+            approved=m.approved_outputs, last_hour=self.friday_last_hour)
         self.publish({"type": "candle_prediction", "prediction": self.state.latest_candle_prediction})
 
     def predict_direction(self, rows: pd.DataFrame, closed_dt: pd.Timestamp, close: float) -> None:

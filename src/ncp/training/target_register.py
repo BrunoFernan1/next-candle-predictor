@@ -1,7 +1,10 @@
 """Registro de um alvo aprovado no holdout (scripts\\registrar_alvo.bat --alvo <nome>; MLflow rodando).
 
 Etapa 7a (aprovada em 2026-10-24); por enquanto só alvos com quantis (formato do candle). Exige o holdout do
-alvo (ncp.training.target_holdout) com vence_todas_linhas_de_base=True. Treina a receita do alvo com todos
+alvo (ncp.training.target_holdout) com vence_todas_linhas_de_base=True. Com --aprovacao-parcial (aprovada pelo
+usuário em 2026-10-24 para o candle_n123), registra mesmo sem todas as saídas aprovadas, gravando nas tags quais
+saídas venceram TODAS as linhas de base no holdout (saidas_aprovadas_holdout) e quais não
+(saidas_nao_aprovadas); o app só mostra as aprovadas. Treina a receita do alvo com todos
 os dados até validation.holdout_end (os candles depois disso ficam fora da amostra, para a avaliação ao
 vivo) e fixa a calibração conformal com as previsões fora da amostra (walk-forward mensal, como no holdout)
 dos `calibration_months` meses que terminam no fim do treino. Registra `registered_model_name` do alvo com
@@ -65,29 +68,36 @@ def approved_holdout(client: MlflowClient, experiment: str, target: str):
     return runs[0] if runs else None
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Registra um alvo aprovado no holdout (alias challenger).")
-    parser.add_argument("--alvo", required=True, help="alvo de [targets.<nome>]")
-    args = parser.parse_args()
+APPROVED_TAG, NOT_APPROVED_TAG, PARTIAL_TAG = "saidas_aprovadas_holdout", "saidas_nao_aprovadas", "aprovacao_parcial"
 
-    s = get_settings()
-    try:
-        target = target_spec(args.alvo)
-    except ValueError as e:
-        raise SystemExit(str(e))
-    name = s["targets"][target.name].get("registered_model_name")
-    if not name:
-        raise SystemExit(f"Defina registered_model_name em [targets.{target.name}].")
-    experiment = s["lab"]["experiment_name"]
-    check_mlflow(experiment)
-    client = MlflowClient()
-    holdout = approved_holdout(client, experiment, target.name)
-    if holdout is None or holdout.data.tags.get("vence_todas_linhas_de_base") != "True":
-        raise SystemExit(f"O alvo {target.name} não tem holdout aprovado (scripts\\holdout_alvo.bat --alvo "
-                         f"{target.name}); nada foi registrado.")
 
-    print(f"Registrando {name} (alvo {target.name}) | holdout aprovado: run {holdout.info.run_id}")
-    model, info = build_candle_model(load_training_data(target=target), target, s)
+def outputs_approved(significance: pd.DataFrame, outputs) -> tuple[list[str], list[str]]:
+    """(aprovadas, não aprovadas): uma saída é aprovada se venceu TODAS as linhas de base com significância."""
+    ok = significance.assign(horizonte=significance["horizonte"].astype(str)).groupby("horizonte")["significativo"].all()
+    approved = [o for o in outputs if bool(ok.get(str(o), False))]
+    return approved, [o for o in outputs if o not in approved]
+
+
+def register(client: MlflowClient, target: TargetSpec, name: str, data: pd.DataFrame, settings,
+             partial: bool = False) -> dict:
+    """Confere o holdout, treina e registra `name` como challenger. `partial`: aceita aprovação parcial (OK do
+    usuário), gravando as saídas aprovadas e as não aprovadas. `data` = load_training_data(target=...)."""
+    holdout = approved_holdout(client, settings["lab"]["experiment_name"], target.name)
+    if holdout is None:
+        raise SystemExit(f"O alvo {target.name} não tem holdout (scripts\\holdout_alvo.bat --alvo {target.name}); "
+                         "nada foi registrado.")
+    passed_all = holdout.data.tags.get("vence_todas_linhas_de_base") == "True"
+    sig = pd.read_csv(mlflow.artifacts.download_artifacts(run_id=holdout.info.run_id, artifact_path="significancia.csv",
+                                                          tracking_uri=mlflow.get_tracking_uri()))
+    approved, not_approved = outputs_approved(sig, target.outputs)
+    if not passed_all and not partial:
+        raise SystemExit(f"O holdout do alvo {target.name} não aprovou todas as saídas (não aprovadas: {not_approved}); "
+                         "nada foi registrado. Use --aprovacao-parcial só com o OK do usuário.")
+    if not approved:
+        raise SystemExit(f"Nenhuma saída do alvo {target.name} foi aprovada no holdout; nada foi registrado.")
+
+    print(f"Registrando {name} (alvo {target.name}) | holdout: run {holdout.info.run_id}")
+    model, info = build_candle_model(data, target, settings)
     example = info["exemplo"]
     shifts = pd.DataFrame([{"saida": o, **{f"c_q{q:g}": c for q, c in zip(target.quantiles, v)}}
                            for o, v in info["deslocamentos"].items()])
@@ -103,21 +113,48 @@ def main() -> None:
                                          signature=infer_signature(example, model.predict(None, example)),
                                          registered_model_name=name)
     version = str(logged.registered_model_version)
-    client.set_registered_model_alias(name, s["mlflow"]["challenger_alias"], version)
+    client.set_registered_model_alias(name, settings["mlflow"]["challenger_alias"], version)
     tags = {"alvo": target.name, "receita": info["receita"], "treinado_ate": info["treinado_ate"],
-            "vence_todas_linhas_de_base": "True", "holdout_run_id": holdout.info.run_id,
+            "vence_todas_linhas_de_base": str(passed_all), "holdout_run_id": holdout.info.run_id,
+            APPROVED_TAG: ",".join(approved), NOT_APPROVED_TAG: ",".join(not_approved),
             "registro_run_id": run.info.run_id, "calibracao_meses": str(info["calibracao_meses"]),
             "calibracao_periodo": info["calibracao_periodo"], "quantis": str(list(target.quantiles)),
             "saidas": str(target.outputs)}
+    if not passed_all:
+        tags[PARTIAL_TAG] = f"aprovada pelo usuário; registrada em {datetime.now():%Y-%m-%d %H:%M}"
     for k, v in tags.items():
         client.set_model_version_tag(name, version, k, v)
+    return {"version": version, "run_id": run.info.run_id, "approved": approved, "not_approved": not_approved,
+            "shifts": shifts, "info": info}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Registra um alvo aprovado no holdout (alias challenger).")
+    parser.add_argument("--alvo", required=True, help="alvo de [targets.<nome>]")
+    parser.add_argument("--aprovacao-parcial", action="store_true",
+                        help="registra mesmo sem todas as saídas aprovadas no holdout (grava quais foram aprovadas)")
+    args = parser.parse_args()
+
+    s = get_settings()
+    try:
+        target = target_spec(args.alvo)
+    except ValueError as e:
+        raise SystemExit(str(e))
+    name = s["targets"][target.name].get("registered_model_name")
+    if not name:
+        raise SystemExit(f"Defina registered_model_name em [targets.{target.name}].")
+    check_mlflow(s["lab"]["experiment_name"])
+    out = register(MlflowClient(), target, name, load_training_data(target=target), s, args.aprovacao_parcial)
 
     pd.set_option("display.width", 200)
+    info = out["info"]
     print(f"\nCalibração ({info['calibracao_periodo']}): deslocamentos c_q em larguras da faixa")
-    print(shifts.to_string(index=False, float_format=lambda v: f"{v:+.4f}"))
-    print(f"\nRegistrado: {name} v{version} -> alias '{s['mlflow']['challenger_alias']}' "
-          f"(treinado até {info['treinado_ate']}) | run {run.info.run_id}")
-    print(f"Para usar no app: scripts\\promote_model.bat {version} --alvo {target.name} e reinicie o app.")
+    print(out["shifts"].to_string(index=False, float_format=lambda v: f"{v:+.4f}"))
+    print(f"\nSaídas aprovadas no holdout: {out['approved']}"
+          + (f" | NÃO aprovadas (o app não mostra): {out['not_approved']}" if out["not_approved"] else ""))
+    print(f"\nRegistrado: {name} v{out['version']} -> alias '{s['mlflow']['challenger_alias']}' "
+          f"(treinado até {info['treinado_ate']}) | run {out['run_id']}")
+    print(f"Para usar no app: scripts\\promote_model.bat {out['version']} --alvo {target.name} e reinicie o app.")
 
 
 if __name__ == "__main__":

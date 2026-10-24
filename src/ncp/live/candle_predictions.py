@@ -4,6 +4,9 @@ Uma linha por (candle, versão do modelo), nunca sobrescrita: quantis previstos 
 fechamento do candle de referência (colunas <saída>_q<q>, com "." do quantil trocado por "_", ex.:
 maxima_1_q0_9). Quando o candle t+n fecha, real_<saída> recebe o valor real, calculado pelo MESMO código do
 alvo de treino (TargetSpec.compute), e status_<saída> vira 'resolvido' ou 'sem_target' (t+n em outra semana).
+
+Para o app, cada saída leva `valido` (o candle t+n não cai na semana seguinte; mesma regra do alvo de treino, com a
+hora do último candle de sexta MEDIDA na base) e `aprovada` (venceu todas as linhas de base no holdout).
 """
 from datetime import datetime
 
@@ -14,6 +17,20 @@ import sqlalchemy
 from ncp.features.target import TargetSpec, target_column
 
 STATUS_PENDING, STATUS_DONE, STATUS_NO_TARGET = "pendente", "resolvido", "sem_target"
+
+
+def friday_last_hour(bronze_df: pd.DataFrame) -> int | None:
+    """Hora do último candle das sextas, a mais frequente na base (21h em 389 de 390 sextas, medido em 2026-10-24)."""
+    fri = bronze_df[pd.to_datetime(bronze_df["datetime"]).dt.weekday == 4]
+    if fri.empty:
+        return None
+    last = pd.to_datetime(fri["datetime"]).groupby(pd.to_datetime(fri["datetime"]).dt.date).max().dt.hour
+    return int(last.mode().iloc[0])
+
+
+def crosses_weekend(candle_dt: pd.Timestamp, n: int, last_hour: int | None) -> bool:
+    """O candle t+n cairia na semana seguinte? Só a sexta importa (os candles H1 do dia são consecutivos)."""
+    return last_hour is not None and candle_dt.weekday() == 4 and candle_dt.hour + n > last_hour
 
 
 def candle_table(symbol: str, timeframe: str, target: str) -> str:
@@ -104,16 +121,20 @@ def resolve(engine, table, bronze_df: pd.DataFrame, target: TargetSpec) -> int:
 
 
 def payload(candle_datetime: str, model_version: str, close: float, values: dict[str, list[float]], quantiles,
-            created_at: str | None = None, real: dict | None = None, status: dict | None = None) -> dict:
+            created_at: str | None = None, real: dict | None = None, status: dict | None = None,
+            approved=None, last_hour: int | None = None) -> dict:
     """Previsão para o app: % do fechamento, pontos e níveis de preço (máxima acima e mínima abaixo do
-    fechamento; amplitude sem nível)."""
+    fechamento; amplitude sem nível), com `n` (candle t+n), `valido` e `aprovada`."""
+    dt = pd.Timestamp(candle_datetime)
     outputs = []
     for o, vals in values.items():
-        component = o.rpartition("_")[0]
+        component, _, n = o.rpartition("_")
         points = [close * v / 100 for v in vals]
         sign = {"maxima": 1, "minima": -1}.get(component)
-        out = {"output": o, "component": component, "quantiles": list(quantiles), "pct": list(vals), "points": points,
-               "levels": [close + sign * p for p in points] if sign else None}
+        out = {"output": o, "component": component, "n": int(n), "quantiles": list(quantiles), "pct": list(vals),
+               "points": points, "levels": [close + sign * p for p in points] if sign else None,
+               "valido": not crosses_weekend(dt, int(n), last_hour),
+               "aprovada": approved is None or o in approved}
         if real is not None:
             r = real.get(o)
             out.update(real_pct=r, real_points=None if r is None else close * r / 100, status=status.get(o))
@@ -122,12 +143,12 @@ def payload(candle_datetime: str, model_version: str, close: float, values: dict
             "created_at": created_at, "outputs": outputs}
 
 
-def rows_payload(df: pd.DataFrame, outputs, quantiles) -> list[dict]:
+def rows_payload(df: pd.DataFrame, outputs, quantiles, approved=None, last_hour: int | None = None) -> list[dict]:
     """Linhas lidas da tabela -> payloads (com o valor real e o status de cada saída)."""
     out = []
     for r in df.to_dict("records"):
         real = {o: None if pd.isna(r[f"real_{o}"]) else float(r[f"real_{o}"]) for o in outputs}
         out.append(payload(r["candle_datetime"].strftime("%Y-%m-%d %H:%M:%S"), r["model_version"], float(r["close"]),
                            {o: [float(r[q_col(o, q)]) for q in quantiles] for o in outputs}, quantiles,
-                           r["created_at"], real, {o: r[f"status_{o}"] for o in outputs}))
+                           r["created_at"], real, {o: r[f"status_{o}"] for o in outputs}, approved, last_hour))
     return out

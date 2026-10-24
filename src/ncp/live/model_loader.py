@@ -4,9 +4,9 @@
   baixa a nova e apaga a antiga (só uma cópia em disco).
 - MLflow indisponível: usa a cópia local e avisa.
 
-Também carrega o champion do formato do candle (etapa 7a; alvo `live.candle_target`, modelo
-`targets.<alvo>.registered_model_name`), com cópia local própria em <model_cache_dir>/<nome do modelo>/.
-Sem ele, o app de direção continua normalmente.
+Também carrega o champion do formato do candle (modelo registrado `live.candle_model`; o alvo vem do próprio
+modelo), com cópia local própria em <model_cache_dir>/<nome do modelo>/. Sem ele, o app de direção continua
+normalmente. Versões com aprovação parcial no holdout só expõem as saídas aprovadas (`approved_outputs`).
 """
 import json
 import os
@@ -79,6 +79,16 @@ class LiveCandleModel:
     recipe: str | None = None
     reference: dict | None = None                # métricas fora da amostra da versão (holdout ou retreino)
     tags: dict = field(default_factory=dict)
+
+    @property
+    def approved_outputs(self) -> list[str]:
+        """Saídas que venceram TODAS as linhas de base no holdout (tag da versão; sem a tag = todas)."""
+        tag = self.tags.get("saidas_aprovadas_holdout")
+        return [o for o in tag.split(",") if o] if tag else list(self.outputs)
+
+    @property
+    def horizons(self) -> list[int]:
+        return sorted({int(o.rpartition("_")[2]) for o in self.outputs})
 
     def predict_all(self, features: pd.DataFrame) -> pd.DataFrame:
         """Colunas <saída>_q<q> (% do fechamento) para cada linha (índice = o das linhas de entrada)."""
@@ -195,10 +205,9 @@ def load_champion() -> LiveModel:
 def load_candle_model() -> tuple[LiveCandleModel | None, str | None]:
     """(modelo, motivo de não ter). Nunca levanta exceção: sem ele, o app de direção segue normalmente."""
     settings = get_settings()
-    target = settings["live"].get("candle_target")
-    name = settings.get("targets", {}).get(target or "", {}).get("registered_model_name")
+    name = settings["live"].get("candle_model")
     if not name:
-        return None, "Nenhum modelo de formato do candle configurado (live.candle_target)."
+        return None, "Nenhum modelo de formato do candle configurado (live.candle_model)."
     try:
         root = cache_dir() / name
         root.mkdir(parents=True, exist_ok=True)
@@ -208,7 +217,7 @@ def load_candle_model() -> tuple[LiveCandleModel | None, str | None]:
             mlflow.set_tracking_uri(uri)
             client = MlflowClient()
             if settings["mlflow"]["champion_alias"] not in client.get_registered_model(name).aliases:
-                return None, f"{name} ainda não tem champion (promova com promote_model.bat <versão> --alvo {target})."
+                return None, f"{name} ainda não tem champion (promova com promote_model.bat <versão> --alvo <alvo>)."
             meta = _download_champion(client, name, settings["mlflow"]["champion_alias"], root, _describe_candle)
             source = "mlflow"
         else:

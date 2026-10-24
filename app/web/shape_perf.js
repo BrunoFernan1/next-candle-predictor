@@ -5,9 +5,9 @@
   const LWC = window.LightweightCharts;
   const $ = (id) => document.getElementById(id);
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  // saídas na ordem fixa da config (máxima, mínima, amplitude) -> slots categóricos validados (os mesmos dos horizontes)
+  // cor = componente (máxima, mínima, amplitude), igual em todos os candles: slots categóricos validados (os dos horizontes)
   const C = { surface: css("--surface"), muted: css("--muted"), grid: css("--grid"), axis: css("--axis"),
-    slots: [css("--h1"), css("--h2"), css("--h3")] };
+    comp: { maxima: css("--h1"), minima: css("--h2"), amplitude: css("--h3") } };
   const COMP = { maxima: "Máxima", minima: "Mínima", amplitude: "Amplitude" };
 
   const num = (v, d) => (v === null || v === undefined ? "—" : v.toLocaleString("pt-BR", { minimumFractionDigits: d, maximumFractionDigits: d }));
@@ -17,14 +17,17 @@
   const dt = (s) => { if (!s) return "—"; const [d, t] = s.split(" "); const [Y, M, D] = d.split("-"); return `${D}/${M}/${Y}${t ? " " + t.slice(0, 5) : ""}`; };
   const status = (cls, icon, text, title = "") => `<span class="status ${cls}" title="${title}"><span class="ic">${icon}</span>${text}</span>`;
 
-  const state = { model: "direcao", source: "reconstruido", report: null, stale: true, loading: false, evo: null, evoSeries: {} };
+  const state = { model: "direcao", source: "reconstruido", horizon: 1, report: null, stale: true, loading: false, evo: null, evoSeries: {} };
   try { state.model = localStorage.getItem("ncp.perfModel") || "direcao"; } catch { /* sem storage */ }
 
-  const outputs = () => state.report.saidas.map((s) => s.saida);
-  const labelOf = (o) => state.report.saidas.find((s) => s.saida === o)?.rotulo ?? o;   // "maxima_n1" (sufixo das métricas)
-  const colorOf = (o) => C.slots[outputs().indexOf(o) % C.slots.length];
-  const nameOf = (o) => { const i = o.lastIndexOf("_"), n = o.slice(i + 1); return `${COMP[o.slice(0, i)] ?? o}${n === "1" ? "" : ` (+${n})`}`; };
-  const oname = (o) => `<span class="hname"><span class="swatch" style="background:${colorOf(o)}"></span>${nameOf(o)}</span>`;
+  const info = (o) => state.report.saidas.find((s) => s.saida === o) ?? {};
+  const horizonsAll = () => [...new Set(state.report.saidas.map((s) => s.n))].sort((a, b) => a - b);
+  const outputs = () => state.report.saidas.filter((s) => s.n === state.horizon).map((s) => s.saida);   // as do candle escolhido
+  const labelOf = (o) => info(o).rotulo ?? o;   // "maxima_n1" (sufixo das métricas)
+  const colorOf = (o) => C.comp[info(o).componente] ?? C.muted;
+  const nameOf = (o) => `${COMP[info(o).componente] ?? o}${info(o).n > 1 ? ` (+${info(o).n})` : ""}`;
+  const oname = (o) => `<span class="hname"><span class="swatch" style="background:${colorOf(o)}"></span>${nameOf(o)}</span>`
+    + (info(o).aprovada === false ? `<span class="ci" title="Não venceu todas as linhas de base no holdout: o app não mostra esta saída">não aprovada no holdout</span>` : "");
 
   function recipeLabel(r) {
     if (!r) return "—";
@@ -95,9 +98,19 @@
   // ------------------------------------------------------------------ render
   const src = () => state.report.fontes[state.source];
 
+  function renderHorizons() {
+    const hs = horizonsAll();
+    if (!hs.includes(state.horizon)) state.horizon = hs[0];
+    $("sp-hfilter").hidden = hs.length < 2;
+    $("sp-horizons").innerHTML = hs.map((n) => `<button class="seg-btn${n === state.horizon ? " active" : ""}" role="radio"
+      aria-checked="${n === state.horizon}" data-h="${n}">${n === 1 ? "Próximo candle" : `+${n} candles`}</button>`).join("");
+    $("sp-horizons").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { state.horizon = Number(b.dataset.h); render(); }));
+  }
+
   function render() {
     const r = state.report;
     if (!r) return;
+    renderHorizons();
     $("sp-updated").textContent = `dados até ${dt(r.dados_ate)} · ${int(r.previsoes.reconstruido)} previsões reconstruídas · ${int(r.previsoes.registrado)} registradas ao vivo`;
     renderSummary(r);
     renderMetrics(r);
@@ -119,12 +132,20 @@
       ["Receita", `${recipeLabel(r.receita)}<small>quantis ${r.quantis.map((q) => pct(q, 0)).join(" · ")}</small>`],
       ["Treinado até", dt(r.treinado_ate) + "<small>só candles depois disso entram aqui</small>"],
       ["Calibração da faixa", `${r.calibracao_periodo ?? "—"}<small>meses usados para ajustar a largura da faixa</small>`],
-      ["Vantagem sobre as linhas de base", r.vantagem_comprovada ? status("good", "✓", "comprovada no holdout") : status("warn", "⚠", "não comprovada")],
+      ["Vantagem sobre as linhas de base", edge(r)],
       ["Linha de base comparada", recipeLabel(r.linha_de_base) + "<small>treinada só com dados até o treino do modelo</small>"],
       ["Checagem de skew treino × ao vivo", skew],
       ["Referência", ref ? ref.origem : "indisponível<small>ligue o MLflow e reinicie o app</small>"],
       ["Run de referência", link],
     ].map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
+  }
+
+  function edge(r) {
+    if (r.vantagem_comprovada) return status("good", "✓", "comprovada no holdout");
+    const rejected = r.saidas.filter((s) => !s.aprovada);
+    if (rejected.length < r.saidas.length)   // aprovação parcial: o app só mostra as saídas aprovadas
+      return status("good", "✓", "comprovada nas saídas mostradas") + `<small>não aprovada(s), não mostrada(s): ${rejected.map((s) => nameOf(s.saida)).join(", ")}</small>`;
+    return status("warn", "⚠", "não comprovada");
   }
 
   function verdict(d, weeks) {
@@ -185,7 +206,8 @@
           const r = orig();
           return r && { ...r, priceRange: { minValue: Math.min(0, r.priceRange.minValue), maxValue: Math.max(0, r.priceRange.maxValue) } };
         } });
-      if (Object.keys(state.evoSeries).length === 1) state.evoSeries[o].createPriceLine({ price: 0, color: C.axis, lineWidth: 1, lineStyle: LWC.LineStyle.Solid, axisLabelVisible: false });
+      state.evoSeries[o].createPriceLine(   // zero em cada série: as de outro candle ficam ocultas
+        { price: 0, color: C.axis, lineWidth: 1, lineStyle: LWC.LineStyle.Solid, axisLabelVisible: false });
     }
     return state.evoSeries[o];
   }
@@ -212,9 +234,10 @@
     }
     if (!perfVisible() || !active()) return;
     ensureEvoChart();
+    for (const s of Object.keys(state.evoSeries)) state.evoSeries[s].applyOptions({ visible: false });   // outro candle
     for (const o of outputs()) {
       const pts = evo[o] ?? [];
-      series(o).applyOptions({ pointMarkersVisible: pts.length < 3 });   // 1–2 semanas: mostra os pontos
+      series(o).applyOptions({ visible: true, pointMarkersVisible: pts.length < 3 });   // 1–2 semanas: mostra os pontos
       series(o).setData(pts.map((p) => ({ time: p.time, value: p.value })));
     }
     state.evo.timeScale().fitContent();

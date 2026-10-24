@@ -53,6 +53,7 @@ def candle_model_info(model: LiveCandleModel | None, error: str | None) -> dict:
         return {"ok": False, "error": error}
     return {"ok": True, "version": model.version, "source": model.source, "proven_edge": model.proven_edge,
             "trained_until": model.trained_until, "target": model.target, "outputs": model.outputs,
+            "approved_outputs": model.approved_outputs, "horizons": model.horizons,
             "quantiles": model.quantiles, "warnings": model.warnings}
 
 
@@ -139,7 +140,8 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
         if m is None:
             return {"predictions": [], "note": feed.state.candle_model.get("error")}
         df = candle_predictions.read_predictions(engine, feed.candle_table, limit)
-        return {"predictions": candle_predictions.rows_payload(df, m.outputs, m.quantiles)}
+        return {"predictions": candle_predictions.rows_payload(df, m.outputs, m.quantiles, m.approved_outputs,
+                                                               feed.friday_last_hour)}
 
     struct_cache: dict = {}
 
