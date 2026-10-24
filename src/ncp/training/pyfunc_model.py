@@ -1,4 +1,5 @@
-"""Modelo MLflow único: recebe features e devolve P(alta) para cada horizonte.
+"""Modelos MLflow: recebem features e devolvem P(alta) para cada horizonte (direção) ou os quantis do
+formato do próximo candle (CandleShapeModel).
 
 É o que o app ao vivo carrega via models:/<nome>@champion.
 """
@@ -22,6 +23,35 @@ class DirectionModel(mlflow.pyfunc.PythonModel):
             {f"prob_up_{n}": np.asarray(m.predict_up(X), dtype=float) for n, m in self.models_by_horizon.items()},
             index=model_input.index,
         )
+
+
+def shape_column(output: str, q: float) -> str:
+    """Coluna de saída do CandleShapeModel: ("maxima_1", 0.9) -> "maxima_1_q0.9"."""
+    return f"{output}_q{q:g}"
+
+
+class CandleShapeModel(mlflow.pyfunc.PythonModel):
+    """Formato do próximo candle (alvo formato_candle; etapa 7a): quantis CALIBRADOS de cada saída, em % do
+    fechamento do candle de referência. `shifts`: {saída: c_q} da calibração conformal (ncp.training.calibration),
+    fixos no registro."""
+    sequence_length = 1
+
+    def __init__(self, models_by_output: dict, feature_columns: list[str], quantiles, shifts: dict, target_name: str):
+        self.models_by_output = models_by_output
+        self.feature_columns = feature_columns
+        self.quantiles = [float(q) for q in quantiles]
+        self.shifts = {o: [float(c) for c in s] for o, s in shifts.items()}
+        self.target_name = target_name
+
+    def predict(self, context, model_input: pd.DataFrame, params=None) -> pd.DataFrame:
+        from ncp.training.calibration import apply_shifts
+
+        X = model_input[self.feature_columns]
+        cols = {}
+        for output, model in self.models_by_output.items():
+            Q = apply_shifts(np.asarray(model.predict_matrix(X), dtype=float), np.asarray(self.shifts[output]))
+            cols.update({shape_column(output, q): Q[:, i] for i, q in enumerate(self.quantiles)})
+        return pd.DataFrame(cols, index=model_input.index)
 
 
 class SequenceDirectionModel(mlflow.pyfunc.PythonModel):

@@ -5,8 +5,11 @@ Política (aprovada em 2026-10-18): ficam o champion, o challenger, os N último
 removidas do registry e seus ARQUIVOS DE MODELO apagados do disco. As runs (métricas, tabelas,
 gráficos) são preservadas. Não usa `mlflow gc` geral: ele esvaziaria também a lixeira de runs.
 
+Vale para o modelo de direção e para os modelos de alvos registrados (targets.<alvo>.registered_model_name,
+ex.: ger40_h1_candle).
+
 Uso (MLflow rodando):
-  python -m ncp.training.registry promote <versão>
+  python -m ncp.training.registry promote <versão> [--alvo candle_n1]
   python -m ncp.training.registry cleanup            # só simula
   python -m ncp.training.registry cleanup --apply    # executa
 """
@@ -105,6 +108,38 @@ def reference_of(client: MlflowClient, mv) -> dict:
             "cobertura": coverage}
 
 
+def candle_reference(client: MlflowClient, mv) -> dict:
+    """Métricas fora da amostra de uma versão do formato do candle: o holdout do alvo (versão registrada por
+    registrar_alvo.bat; métricas do modelo sem prefixo) ou o mini walk-forward do retreino (prefixo na tag)."""
+    s = get_settings()
+    if REF_RUN_TAG in mv.tags:
+        run = client.get_run(mv.tags[REF_RUN_TAG])
+        prefix, origin = mv.tags.get(REF_PREFIX_TAG, ""), mv.tags.get(REF_ORIGIN_TAG, "retreino")
+    else:
+        run = client.get_run(mv.tags["holdout_run_id"])
+        prefix = ""
+        v = s["validation"]
+        origin = (f"holdout ({v['holdout_start']} a {v['holdout_end']}, retreino mensal e calibração com os "
+                  f"{mv.tags.get('calibracao_meses', '?')} meses anteriores)")
+    metrics = run.data.metrics
+
+    def of(p: str) -> dict:
+        if p:
+            return {k[len(p) + 1:]: val for k, val in metrics.items() if k.startswith(p + ".")}
+        # sem prefixo: as do próprio modelo (as dos rivais começam com "<receita>." ou "modelo_sem_calibracao.")
+        return {k: val for k, val in metrics.items()
+                if "__" not in k.split(".")[0] and not k.startswith("modelo_sem_calibracao.")}
+
+    return {"origem": origin, "run_id": run.info.run_id, "experiment_id": run.info.experiment_id,
+            "metricas": of(prefix), "linha_de_base": s["performance"]["candle_baseline"],
+            "metricas_linha_de_base": of(s["performance"]["candle_baseline"])}
+
+
+def target_model_names(settings) -> list[str]:
+    """Modelos registrados dos alvos alternativos (targets.<alvo>.registered_model_name)."""
+    return [cfg["registered_model_name"] for cfg in settings.get("targets", {}).values() if cfg.get("registered_model_name")]
+
+
 # ---------------------------------------------------------------- promoção
 def promote(client: MlflowClient, name: str, version: str, champion: str, challenger: str) -> str:
     try:
@@ -191,6 +226,8 @@ def main() -> None:
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("promote")
     p.add_argument("version")
+    p.add_argument("--alvo", default=None,
+                   help="modelo de um alvo de [targets.<nome>] (registered_model_name); padrão: o de direção")
     c = sub.add_parser("cleanup")
     c.add_argument("--apply", action="store_true")
     args = parser.parse_args()
@@ -202,29 +239,38 @@ def main() -> None:
     name = cfg["registered_model_name"]
 
     if args.cmd == "promote":
+        if args.alvo:
+            name = settings.get("targets", {}).get(args.alvo, {}).get("registered_model_name")
+            if not name:
+                raise SystemExit(f"O alvo {args.alvo} não tem registered_model_name em [targets.{args.alvo}].")
         print(promote(client, name, args.version, cfg["champion_alias"], cfg["challenger_alias"]))
         return
     cleanup_report(client, settings, args.apply)
 
 
 def cleanup_report(client: MlflowClient, settings: dict, apply: bool) -> None:
-    """Mostra o plano de retenção; só apaga com apply=True."""
+    """Mostra o plano de retenção (modelo de direção + modelos dos alvos); só apaga com apply=True."""
     cfg = settings["mlflow"]
-    name = cfg["registered_model_name"]
-    plan = plan_cleanup(client, name, settings["models"]["retention"]["keep_ex_champions"], ARTIFACTS_ROOT)
-    files, cache_mb, cache_ok = walk_forward_cache(client, cfg["experiment_name"])
+    plans = {}
     pd.set_option("display.width", 200)
-    print(f"=== Versões de {name} ===")
-    print(plan.drop(columns=["model_id", "pasta"]).to_string(index=False) if len(plan) else "(nenhuma)")
-    to_free = plan.loc[plan["acao"] == "apagar", "mb"].sum() if len(plan) else 0.0
-    print(f"\nModelos a apagar: {(plan['acao'] == 'apagar').sum() if len(plan) else 0} ({to_free:.1f} MB)")
+    for name in [cfg["registered_model_name"]] + target_model_names(settings):
+        try:
+            plans[name] = plan_cleanup(client, name, settings["models"]["retention"]["keep_ex_champions"], ARTIFACTS_ROOT)
+        except Exception:   # modelo ainda não registrado
+            continue
+        plan = plans[name]
+        print(f"=== Versões de {name} ===")
+        print(plan.drop(columns=["model_id", "pasta"]).to_string(index=False) if len(plan) else "(nenhuma)")
+        to_free = plan.loc[plan["acao"] == "apagar", "mb"].sum() if len(plan) else 0.0
+        print(f"Modelos a apagar: {(plan['acao'] == 'apagar').sum() if len(plan) else 0} ({to_free:.1f} MB)\n")
+    files, cache_mb, cache_ok = walk_forward_cache(client, cfg["experiment_name"])
     print(f"Cache do walk-forward: {len(files)} arquivos ({cache_mb:.1f} MB) -> "
           f"{'pode apagar (holdout já rodou)' if cache_ok else 'manter (holdout pendente ou sem cache)'}")
 
     if not apply:
         print("\nSimulação: nada foi apagado. Use --apply para executar.")
         return
-    freed = apply_cleanup(client, name, plan) if len(plan) else 0.0
+    freed = sum(apply_cleanup(client, name, plan) for name, plan in plans.items() if len(plan))
     if cache_ok:
         for f in files:
             f.unlink()

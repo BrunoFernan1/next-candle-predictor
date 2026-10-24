@@ -38,9 +38,9 @@
     history.replaceState(null, "", perfVisible() ? "#desempenho" : location.pathname);
   }));
   if (location.hash === "#desempenho") tabs.find((t) => t.dataset.view === "view-perf")?.click();
-  document.querySelectorAll(".seg-btn").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll(".seg-btn[data-source]").forEach((b) => b.addEventListener("click", () => {
     state.source = b.dataset.source;
-    document.querySelectorAll(".seg-btn").forEach((x) => { const on = x === b; x.classList.toggle("active", on); x.setAttribute("aria-checked", on); });
+    document.querySelectorAll(".seg-btn[data-source]").forEach((x) => { const on = x === b; x.classList.toggle("active", on); x.setAttribute("aria-checked", on); });
     render();
   }));
 

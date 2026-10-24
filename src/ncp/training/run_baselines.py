@@ -23,10 +23,10 @@ from mlflow.models import infer_signature
 from tqdm import tqdm
 
 from ncp.config import PROJECT_ROOT, get_settings
-from ncp.features.target import target_column
+from ncp.features.target import output_label, target_column
 from ncp.training.dataset import future_close_column, load_training_data, model_features, split_holdout
-from ncp.training.metrics import (block_bootstrap_diff, calibration_table, coverage_report,
-                                  probability_metrics, row_logloss)
+from ncp.training.metrics import (block_bootstrap_diff, calibration_table, class_logloss, class_metrics,
+                                  coverage_report, pinball, probability_metrics, quantile_metrics, row_logloss)
 from ncp.training.models import ALL_MODELS, NAIVE_MODELS, make_model
 from ncp.training.pyfunc_model import DirectionModel
 from ncp.training.splits import walk_forward_folds
@@ -57,23 +57,45 @@ def scheme_from_name(name: str) -> WeightScheme:
     return next(s for s in configured_schemes() if s.name == name)
 
 
-def fit_model(model_name, scheme, train, n, feats, reference):
-    """Treina nas linhas de `train` com target e peso > 0 (peso relativo à data de referência)."""
+def is_binary(target) -> bool:
+    """`target` None = alvo do champion (binário)."""
+    return target is None or target.kind == "binario"
+
+
+def model_columns(model, feats) -> list[str]:
+    """Features + colunas que um modelo ingênuo lê fora delas (ex.: referências `aux_*`)."""
+    return list(dict.fromkeys([*feats, *getattr(model, "columns", [])]))
+
+
+def fit_model(model_name, scheme, train, n, feats, reference, target=None):
+    """Treina nas linhas de `train` com target e peso > 0 (peso relativo à data de referência).
+    `n`: saída do alvo (horizonte; ver TargetSpec.outputs); `target`: alvo (padrão: o do champion)."""
     tcol = target_column(n)
     tr = train[train[tcol].notna()]
     w = scheme.weights(tr["datetime"], reference)
     keep = w > 0
-    return make_model(model_name).fit(tr[feats][keep], tr[tcol].to_numpy()[keep], w[keep])
+    model = make_model(model_name, target, n)
+    return model.fit(tr[model_columns(model, feats)][keep], tr[tcol].to_numpy()[keep], w[keep])
 
 
-def fit_predict(model_name, scheme, train, test, n, feats, reference):
-    """Treina e devolve (modelo, linhas de teste com target, P(alta))."""
-    model = fit_model(model_name, scheme, train, n, feats, reference)
+def fit_predict(model_name, scheme, train, test, n, feats, reference, target=None):
+    """Treina e devolve (modelo, linhas de teste com target, P(alta) — ou a matriz de previsões
+    nas colunas target.pred_columns, em alvos com classes ou quantis)."""
+    model = fit_model(model_name, scheme, train, n, feats, reference, target)
     te = test[test[target_column(n)].notna()]
-    return model, te, model.predict_up(te[feats])
+    X = te[model_columns(model, feats)]
+    return model, te, model.predict_up(X) if is_binary(target) else model.predict_matrix(X)
 
 
-def prediction_frame(te, p, n, fold_label) -> pd.DataFrame:
+def prediction_frame(te, p, n, fold_label, target=None) -> pd.DataFrame:
+    if not is_binary(target):
+        frame = pd.DataFrame(np.asarray(p), columns=target.pred_columns)
+        frame.insert(0, "y", te[target_column(n)].to_numpy())
+        frame.insert(0, "fold", fold_label)
+        frame.insert(0, "horizon", n)
+        frame.insert(0, "datetime", te["datetime"].to_numpy())
+        frame["close"] = te["close"].to_numpy()
+        return frame
     return pd.DataFrame({
         "datetime": te["datetime"].to_numpy(), "horizon": n, "fold": fold_label,
         "y": te[target_column(n)].to_numpy(), "p": p,
@@ -82,18 +104,47 @@ def prediction_frame(te, p, n, fold_label) -> pd.DataFrame:
     })
 
 
-def evaluate(preds: pd.DataFrame, settings) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
-    """Métricas por horizonte (+ média), relatório de cobertura e tabela de calibração."""
+def frame_loss(frame: pd.DataFrame, target=None) -> np.ndarray:
+    """Perda por linha de um prediction_frame: log-loss (binário ou classes) ou pinball (quantis)."""
+    if is_binary(target):
+        return np.asarray(row_logloss(frame["y"].to_numpy(), frame["p"].to_numpy()))
+    P = frame[target.pred_columns].to_numpy()
+    if target.kind == "classes":
+        return class_logloss(frame["y"].to_numpy(), P)
+    return pinball(frame["y"].to_numpy(), P, target.quantiles)
+
+
+def target_metrics(preds: pd.DataFrame, target) -> dict:
+    """Métricas por saída (+ média) de alvos com classes ou quantis."""
+    metrics, names = {}, []
+    for key in target.outputs:
+        g = preds[preds["horizon"] == key]
+        P = g[target.pred_columns].to_numpy()
+        m = class_metrics(g["y"], P) if target.kind == "classes" else quantile_metrics(g["y"], P, target.quantiles)
+        metrics.update({f"{k}_{output_label(key)}": v for k, v in m.items()})
+        names = list(m)
+    for k in names:
+        metrics[f"{k}_media"] = float(np.mean([metrics[f"{k}_{output_label(key)}"] for key in target.outputs]))
+    return metrics
+
+
+def evaluate(preds: pd.DataFrame, settings, target=None) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
+    """Métricas por horizonte (+ média), relatório de cobertura e tabela de calibração.
+    Alvos com classes ou quantis: só as métricas (cobertura e calibração vazias)."""
+    if not is_binary(target):
+        return target_metrics(preds, target), pd.DataFrame(), pd.DataFrame()
     rep = settings["report"]
+    keys = list(target.outputs) if target is not None else sorted(preds["horizon"].unique())
     metrics, coverage, calib = {}, [], []
-    for n, g in preds.groupby("horizon"):
+    for n in keys:
+        g = preds[preds["horizon"] == n]
         for k, v in probability_metrics(g["y"].to_numpy(), g["p"].to_numpy()).items():
-            metrics[f"{k}_n{n}"] = v
+            metrics[f"{k}_{output_label(n)}"] = v
         cov = coverage_report(g["y"], g["p"], g["close"], g["future_close"], g["cost_points"], rep["coverage_bands"])
         coverage.append(cov.assign(horizonte=n))
         calib.append(calibration_table(g["y"].to_numpy(), g["p"].to_numpy(), rep["calibration_bins"]).assign(horizonte=n))
     for k in ("logloss", "auc", "brier"):
-        metrics[f"{k}_media"] = float(np.mean([metrics[f"{k}_n{n}"] for n in preds["horizon"].unique()]))
+        metrics[f"{k}_media"] = float(np.mean([metrics[f"{k}_{output_label(n)}"] for n in keys]))
     return metrics, pd.concat(coverage), pd.concat(calib)
 
 
@@ -118,16 +169,17 @@ def calibration_plot(calib: pd.DataFrame, title: str) -> plt.Figure:
     return fig
 
 
-def significance(preds: dict[str, pd.DataFrame], winner: str, rivals: list[str], settings) -> pd.DataFrame:
-    """Bootstrap por semanas: log-loss(vencedor) - log-loss(rival), por horizonte."""
+def significance(preds: dict[str, pd.DataFrame], winner: str, rivals: list[str], settings,
+                 target=None) -> pd.DataFrame:
+    """Bootstrap por semanas: perda(vencedor) - perda(rival), por horizonte (saída do alvo)."""
     rows = []
     for rival in rivals:
-        for n in settings["target"]["horizons"]:
+        for n in (target.outputs if target is not None else settings["target"]["horizons"]):
             a = preds[winner][preds[winner]["horizon"] == n].set_index("datetime")
             b = preds[rival][preds[rival]["horizon"] == n].set_index("datetime")
             idx = a.index.intersection(b.index)
             a, b = a.loc[idx], b.loc[idx]
-            res = block_bootstrap_diff(row_logloss(a["y"], a["p"]), row_logloss(b["y"], b["p"]),
+            res = block_bootstrap_diff(frame_loss(a, target), frame_loss(b, target),
                                        week_block(pd.Series(idx)), settings["report"]["bootstrap_resamples"])
             res.update(vencedor=winner, rival=rival, horizonte=n,
                        significativo=res["p_valor"] < settings["report"]["significance_level"] and res["diff_media"] < 0)

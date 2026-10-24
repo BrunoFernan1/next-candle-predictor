@@ -20,7 +20,7 @@ from ncp.features.candles import candle_features
 from ncp.features.cross_assets import cross_asset_features
 from ncp.features.daily import daily_features
 from ncp.features.moving_averages import moving_average_features
-from ncp.features.target import build_targets, target_column
+from ncp.features.target import TargetSpec, default_target, target_column
 from ncp.features.windows import window_features
 
 
@@ -82,15 +82,14 @@ def build_features(bronze_df: pd.DataFrame, groups=(), m30: pd.DataFrame | None 
 
 
 def feature_columns(feats: pd.DataFrame) -> list[str]:
-    return [c for c in feats.columns if c not in ("datetime", "complete") and not c.startswith("target_")]
+    return [c for c in feats.columns if c not in ("datetime", "complete") and not c.startswith(("target_", "aux_"))]
 
 
 def build_dataset(bronze_df: pd.DataFrame, groups=(), m30: pd.DataFrame | None = None,
-                  assets: dict[str, pd.DataFrame] | None = None) -> pd.DataFrame:
-    """Features + targets de todos os horizontes da config (linhas completas apenas)."""
-    horizons = get_settings()["target"]["horizons"]
+                  assets: dict[str, pd.DataFrame] | None = None, target: TargetSpec | None = None) -> pd.DataFrame:
+    """Features + alvos (padrão: o do champion, ver ncp.features.target), linhas completas apenas."""
     df = bronze_df.sort_values("datetime").reset_index(drop=True)
-    data = pd.concat([build_features(df, groups, m30, assets), build_targets(df, horizons)], axis=1)
+    data = pd.concat([build_features(df, groups, m30, assets), (target or default_target()).compute(df)], axis=1)
     return data[data["complete"]].reset_index(drop=True)
 
 

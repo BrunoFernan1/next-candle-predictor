@@ -1,0 +1,133 @@
+"""Log das previsões AO VIVO do formato do candle (etapa 7a) e resolução com o candle real.
+
+Uma linha por (candle, versão do modelo), nunca sobrescrita: quantis previstos de cada saída em % do
+fechamento do candle de referência (colunas <saída>_q<q>, com "." do quantil trocado por "_", ex.:
+maxima_1_q0_9). Quando o candle t+n fecha, real_<saída> recebe o valor real, calculado pelo MESMO código do
+alvo de treino (TargetSpec.compute), e status_<saída> vira 'resolvido' ou 'sem_target' (t+n em outra semana).
+"""
+from datetime import datetime
+
+import numpy as np
+import pandas as pd
+import sqlalchemy
+
+from ncp.features.target import TargetSpec, target_column
+
+STATUS_PENDING, STATUS_DONE, STATUS_NO_TARGET = "pendente", "resolvido", "sem_target"
+
+
+def candle_table(symbol: str, timeframe: str, target: str) -> str:
+    return f"predictions_{symbol.lower()}_{timeframe.lower()}_{target}"
+
+
+def q_col(output: str, q: float) -> str:
+    return f"{output}_q{q:g}".replace(".", "_")
+
+
+def ensure_table(engine: sqlalchemy.Engine, table: str, outputs, quantiles) -> None:
+    per_output = ",\n".join(
+        ", ".join(f"{q_col(o, q)} REAL NOT NULL" for q in quantiles)
+        + f", real_{o} REAL, status_{o} TEXT NOT NULL DEFAULT '{STATUS_PENDING}'" for o in outputs)
+    ddl = f"""
+    CREATE TABLE IF NOT EXISTS {table} (
+        candle_datetime TEXT NOT NULL,
+        model_version   TEXT NOT NULL,
+        created_at      TEXT NOT NULL,
+        close           REAL NOT NULL,
+        {per_output},
+        PRIMARY KEY (candle_datetime, model_version)
+    )"""
+    with engine.begin() as con:
+        con.execute(sqlalchemy.text(ddl))
+
+
+def insert_prediction(engine, table, candle_dt: pd.Timestamp, model_version: str, close: float,
+                      values: dict[str, list[float]], quantiles) -> bool:
+    """values: {saída: [quantis em % do fechamento]}. Retorna False se já existia (nunca sobrescreve)."""
+    row = {"candle_datetime": candle_dt.strftime("%Y-%m-%d %H:%M:%S"), "model_version": model_version,
+           "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "close": close}
+    for o, vals in values.items():
+        row.update({q_col(o, q): float(v) for q, v in zip(quantiles, vals)})
+    cols = list(row)
+    stmt = sqlalchemy.text(f"INSERT OR IGNORE INTO {table} ({', '.join(cols)}) "
+                           f"VALUES ({', '.join(':' + c for c in cols)})")
+    with engine.begin() as con:
+        return con.execute(stmt, row).rowcount == 1
+
+
+def read_predictions(engine, table, limit: int | None = None) -> pd.DataFrame:
+    sql = f"SELECT * FROM {table} ORDER BY candle_datetime DESC"
+    if limit:
+        sql += f" LIMIT {int(limit)}"
+    df = pd.read_sql(sql, engine)
+    df["candle_datetime"] = pd.to_datetime(df["candle_datetime"])
+    return df.sort_values("candle_datetime").reset_index(drop=True)
+
+
+def resolve(engine, table, bronze_df: pd.DataFrame, target: TargetSpec) -> int:
+    """Preenche os valores reais pendentes com os candles fechados da bronze. Retorna quantas linhas mudaram."""
+    preds = read_predictions(engine, table)
+    outputs = target.outputs
+    if preds.empty:
+        return 0
+    pending = preds[np.logical_or.reduce([preds[f"status_{o}"] == STATUS_PENDING for o in outputs])]
+    if pending.empty:
+        return 0
+
+    br = bronze_df.sort_values("datetime").reset_index(drop=True)
+    real = target.compute(br)
+    pos = pd.Series(br.index, index=br["datetime"])
+    updates = []
+    for row in pending.itertuples():
+        if row.candle_datetime not in pos.index:
+            continue
+        i = pos[row.candle_datetime]
+        changes = {}
+        for o in outputs:
+            if getattr(row, f"status_{o}") != STATUS_PENDING or i + target.horizon_of(o) >= len(br):
+                continue   # já resolvido ou o candle t+n ainda não fechou
+            v = real.loc[i, target_column(o)]
+            if np.isnan(v):
+                changes[f"status_{o}"] = STATUS_NO_TARGET
+            else:
+                changes[f"real_{o}"] = float(v)
+                changes[f"status_{o}"] = STATUS_DONE
+        if changes:
+            updates.append((row.candle_datetime.strftime("%Y-%m-%d %H:%M:%S"), row.model_version, changes))
+
+    with engine.begin() as con:
+        for dt, version, changes in updates:
+            sets = ", ".join(f"{k} = :{k}" for k in changes)
+            con.execute(sqlalchemy.text(f"UPDATE {table} SET {sets} WHERE candle_datetime = :dt AND model_version = :v"),
+                        changes | {"dt": dt, "v": version})
+    return len(updates)
+
+
+def payload(candle_datetime: str, model_version: str, close: float, values: dict[str, list[float]], quantiles,
+            created_at: str | None = None, real: dict | None = None, status: dict | None = None) -> dict:
+    """Previsão para o app: % do fechamento, pontos e níveis de preço (máxima acima e mínima abaixo do
+    fechamento; amplitude sem nível)."""
+    outputs = []
+    for o, vals in values.items():
+        component = o.rpartition("_")[0]
+        points = [close * v / 100 for v in vals]
+        sign = {"maxima": 1, "minima": -1}.get(component)
+        out = {"output": o, "component": component, "quantiles": list(quantiles), "pct": list(vals), "points": points,
+               "levels": [close + sign * p for p in points] if sign else None}
+        if real is not None:
+            r = real.get(o)
+            out.update(real_pct=r, real_points=None if r is None else close * r / 100, status=status.get(o))
+        outputs.append(out)
+    return {"candle_datetime": candle_datetime, "model_version": model_version, "close": close,
+            "created_at": created_at, "outputs": outputs}
+
+
+def rows_payload(df: pd.DataFrame, outputs, quantiles) -> list[dict]:
+    """Linhas lidas da tabela -> payloads (com o valor real e o status de cada saída)."""
+    out = []
+    for r in df.to_dict("records"):
+        real = {o: None if pd.isna(r[f"real_{o}"]) else float(r[f"real_{o}"]) for o in outputs}
+        out.append(payload(r["candle_datetime"].strftime("%Y-%m-%d %H:%M:%S"), r["model_version"], float(r["close"]),
+                           {o: [float(r[q_col(o, q)]) for q in quantiles] for o in outputs}, quantiles,
+                           r["created_at"], real, {o: r[f"status_{o}"] for o in outputs}))
+    return out

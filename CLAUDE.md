@@ -17,7 +17,11 @@ em um gráfico de candlesticks. A decisão de operar é sempre do usuário, manu
 ## Escopo do MVP
 - Ativo: Ger40 (DAX Cash Index). Timeframe: H1. Horizontes: n = 1, 2, 3.
 - Target binário: close[t+n] > close[t] (empate/queda = 0). Excluir amostras cujo
-  horizonte atravessa o fim de semana. Zona morta (3 classes) = experimento futuro.
+  horizonte atravessa o fim de semana. Outros alvos (zona morta, horizontes maiores, formato do
+  candle) só no laboratório por enquanto (ver "Alvos alternativos" em Comandos).
+- Visão de longo prazo (usuário, 2026-10-24): prever o FORMATO dos próximos candles (direção, tamanho,
+  máxima, mínima) para desenhar no gráfico o candle/sequência mais provável. Projetar código genérico
+  no tipo de alvo, sem fixar "P(alta)" onde não for preciso.
 - Período de treino: a partir de 2019-01-22 (antes disso, sessão 08–21h incompatível).
 
 ## Fatos dos dados (medidos em 2026-10-11)
@@ -62,7 +66,8 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
 
 ## Fases
 0 Base · 1 Dados · 2 Features + target · 3 Validação + linhas de base ·
-4 App ao vivo (com linha de base) · 5 Deep learning · 6 Guia Desempenho + retreino
+4 App ao vivo (com linha de base) · 5 Deep learning · 6 Guia Desempenho + retreino ·
+Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7b gráfico, 7c Desempenho + retreino)
 
 ## Comandos
 - Ambiente: `venv\Scripts\python.exe -m pip install -r requirements.txt` e `pip install -e .`
@@ -97,6 +102,44 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
   `medias` e a combinação dos 6 grupos de outros ativos pioraram com significância; os demais
   empataram ou pioraram em n=1). Nenhum grupo promovido; próximo passo aprovado = mudar o target
   (zona morta / horizontes maiores). Detalhes no MLflow `ger40_h1_laboratorio`.
+- Alvos alternativos (Etapa 0, 2026-10-24; `ncp.features.target.TargetSpec`): `scripts\lab.bat --alvo <nome>`
+  roda controle x linhas de base para um alvo de `[targets.<nome>]` (sem `--experimentos`, registra só o
+  controle; com grupos, também grupos x controle). Famílias: `direcao` (binário; horizonte n ou "fim_dia"),
+  `direcao_zona_morta` (3 classes: neutro se |movimento| <= múltiplo x amplitude média dos últimos
+  `reference_window` candles) e `formato_candle` (quantis da máxima, mínima e amplitude do candle t+n em %
+  do close[t]; modelo `lightgbm` com objective quantile; ingênuos `quantil_constante`, `amplitude_anterior`,
+  `amplitude_media`, que leem as colunas `aux_*`, nunca vistas pelos modelos). Perda: log-loss (binário e
+  classes) ou pinball (quantis). Purga = max(`purge_candles`, maior horizonte). Saídas viram a coluna
+  `horizon` das previsões e o sufixo das métricas (`n4`, `fim_dia`, `maxima_n1`). Sem `--alvo`, tudo
+  continua igual ao alvo do champion (mesmas chaves de cache e métricas). `--folds todos` = walk-forward
+  completo; `--calibracao 6 12` testa a calibração conformal (`ncp.training.calibration`: deslocamento por
+  quantil, em larguras da faixa, estimado nas previsões fora da amostra dos K meses anteriores).
+  Linha de base sazonal `amplitude_hora` (mesma hora nos `seasonal_window_days` dias anteriores).
+- Holdout de alvos (MLflow rodando): `scripts\holdout_alvo.bat --alvo <nome>` (`ncp.training.target_holdout`;
+  UMA vez por alvo, `--force` para repetir): walk-forward mensal dentro do holdout (`holdout_start` até
+  `holdout_end` = 2026-10-16), calibração com `calibration_months` do alvo; não registra modelo.
+- Experimento A (`candle_n1`: máxima/mínima/amplitude do candle t+1, quantis 0,1/0,5/0,9, LightGBM, K=6):
+  venceu as 4 linhas de base com significância no laboratório (24 folds), no walk-forward completo
+  (63 folds, todos os anos) e no HOLDOUT (2026-10-24, run `holdout_candle_n1_20261024-1339`). É o primeiro
+  alvo com vantagem comprovada.
+- Registro de alvos (etapa 7a, MLflow rodando): `scripts\registrar_alvo.bat --alvo candle_n1`
+  (`ncp.training.target_register`): exige holdout aprovado; treina até `holdout_end`; calibração FIXA com
+  as previsões fora da amostra dos `calibration_months` meses até o fim do treino; registra
+  `targets.<alvo>.registered_model_name` (`ger40_h1_candle`, pyfunc `CandleShapeModel`: colunas
+  `<saída>_q<q>` em % do fechamento) com alias `challenger`. Promoção manual:
+  `scripts\promote_model.bat <versão> --alvo candle_n1`. v1 registrada em 2026-10-24 (treinada até
+  2026-10-16 20:00; features ao vivo x treino conferidas: diferença zero).
+- App e formato do candle (7a): carrega o champion de `ger40_h1_candle` (`live.candle_target`; cópia local
+  em `data/live_model/ger40_h1_candle/`) e, a cada candle fechado, prevê com a MESMA linha de features da
+  direção; log em `predictions_ger40_h1_candle_n1` (uma por candle/versão; `real_*` resolvido pelo mesmo
+  `TargetSpec.compute` do treino) e `GET /api/candle_predictions`. Sem esse modelo (ou com falha nele), a
+  direção segue normal com aviso.
+- Visual do formato do candle (7b): plugin `ShapeBands` (primitive do Lightweight Charts, em `app.js`) desenha
+  na posição do candle previsto a faixa de 80% da máxima e da mínima (lavado neutro `--ghost-wash`, sem cor de
+  direção) e as medianas (traços), ATRÁS dos candles; medianas também como rótulos "máx/mín" no eixo de preço.
+  Botões "Formato": "Próximo candle" (ligado) e "Faixas anteriores" (localStorage `ncp.shape`); a leitura sob o
+  cursor mostra a faixa prevista para o candle e, se resolvido, o real com ✓ dentro / ✗ fora. Card "Próximo
+  candle" (pontos e níveis) e chip "Formato"; o card/chip/aviso do modelo de direção passaram a dizer "Direção".
 - Marcadores de estrutura (Brooks) no gráfico do app: botões "Estrutura" (`GET /api/structure`,
   `ncp.live.structure`) usam as MESMAS funções das features; servem para o usuário conferir as regras.
 - Testes: `venv\Scripts\python.exe -m pytest`.
@@ -114,7 +157,8 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
   (acumulados da sessão ficam errados, sem virar NaN, se a leitura começar no meio do dia).
 - Promoção: `scripts\promote_model.bat <versão>` (move `champion`, marca o anterior com tag
   `ex_champion`; preferir ao alias manual na UI, que não deixa histórico).
-- Retenção: `scripts\cleanup_models.bat` (simula) / `--apply`. Mantém champion, challenger,
+- Retenção: `scripts\cleanup_models.bat` (simula) / `--apply` (modelo de direção e modelos dos alvos, ex.:
+  `ger40_h1_candle`). Mantém champion, challenger,
   os `models.retention.keep_ex_champions` (=2) últimos ex-champions e versões com tag
   `manter=true`; apaga só os arquivos de modelo das demais (runs e métricas ficam).
   Apaga o cache `data/walk_forward/*.pkl` só se o holdout daquele walk-forward já rodou.
@@ -144,6 +188,16 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
   `retreino_vence_linhas_de_base` e `referencia_*`; no fim simula a limpeza. Recusa se não houver mês
   completo novo desde o `treinado_ate` do champion (`--force` ignora; `--sem-atualizar` pula o MT5).
   Promoção continua manual (`promote_model.bat`) e vale ao reiniciar o app.
+  Desde a 7c (2026-10-24) a mesma rodada retreina também o champion do formato do candle
+  (`ncp.training.target_retrain`): mini walk-forward com o modelo CALIBRADO x as 4 linhas de base do alvo (nos
+  meses em que a calibração tem histórico), treino com todos os dados, calibração recalculada com os últimos
+  `calibration_months` meses do mini walk-forward, `challenger` de `ger40_h1_candle` (tags `referencia_*` com
+  prefixo `modelo`). Cada modelo tem a sua regra de mês novo; erro em um não impede o outro.
+- Guia Desempenho do formato do candle (7c): seletor "Direção | Formato do candle" (`app/web/shape_perf.js`,
+  `GET /api/shape_performance`, `ncp.live.shape_performance`): mesmas fontes (reconstruído/registrado) e skew;
+  pinball modelo x `performance.candle_baseline` (sazonal, treinada até `treinado_ate`), diferença com bootstrap
+  por semanas (intervalo e veredito SÓ com 2+ semanas), % dentro da faixa, erro da mediana e largura em pontos,
+  calibração por quantil e referência do holdout/retreino (`registry.candle_reference`).
 - uvicorn precisa do pacote `websockets` para o WebSocket (o TestClient não detecta a falta).
 - Holdout é fixo a partir de 2026-04-01 (`validation.holdout_start`); nunca mover.
 - Dados após 2026-10-16 (fim do holdout) servem para a avaliação ao vivo.
