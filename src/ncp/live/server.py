@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 
 from ncp.config import PROJECT_ROOT, get_settings
 from ncp.data import bronze
-from ncp.live import performance, predictions
+from ncp.live import performance, predictions, structure
 from ncp.live.feed import LiveFeed, candle_dict
 from ncp.live.model_loader import LiveModel, load_champion, mlflow_available
 
@@ -117,6 +117,18 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
                               "outcome": _clean(r[f"outcome_{n}"]), "status": r[f"status_{n}"]} for n in horizons],
             })
         return {"predictions": rows}
+
+    struct_cache: dict = {}
+
+    @app.get("/api/structure")
+    def get_structure(limit: int = settings["live"]["chart_candles"]):
+        """Marcadores Brooks (validação visual das regras das features; não usados pelo modelo)."""
+        with engine.connect() as con:
+            last = con.execute(sqlalchemy.text(f"SELECT max(datetime) FROM {bronze_table}")).scalar()
+        key = (last, int(limit))
+        if struct_cache.get("key") != key:
+            struct_cache.update(key=key, data=structure.structure_rows(bronze.read_bronze(engine, bronze_table), limit))
+        return struct_cache["data"]
 
     perf_cache: dict = {}
     perf_lock = threading.Lock()

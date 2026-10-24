@@ -60,6 +60,17 @@
           <span><i class="lg-status pending">●</i>pendente</span>
         </div>
       </div>
+      <div class="struct-bar" role="group" aria-label="Marcadores de estrutura (Al Brooks), para conferir as regras das features">
+        <span class="struct-label" title="Regras das features de price action. Só visualização: o modelo em uso não usa estes marcadores.">Estrutura</span>
+        <button class="tg" data-k="swing" aria-pressed="false" title="Topo (T) / fundo (F) de swing: máxima acima da barra anterior e da seguinte. Só é conhecido no fechamento da barra seguinte.">Swings</button>
+        <button class="tg" data-k="hl" aria-pressed="false" title="H1/H2… (abaixo da barra) e L1/L2… (acima): barra que supera a máxima (mínima) da anterior num pullback">H/L</button>
+        <button class="tg" data-k="mc" aria-pressed="false" title="Última barra de um micro canal (a seguinte é o 1º pullback). MC4↑ = 4 barras sem mínima abaixo da anterior.">Micro canais</button>
+        <label class="tg-min" title="Mostra só micro canais com pelo menos este número de barras. Padrão = percentil 90 dos canais medidos no histórico.">mín. <input id="mc-min" type="number" min="1" step="1" inputmode="numeric"> barras</label>
+        <button class="tg" data-k="pattern" aria-pressed="false" title="ii, ioi e oo (inside/outside)">ii · ioi · oo</button>
+        <button class="tg" data-k="rev" aria-pressed="false" title="Barra de reversão de alta: corpo de alta, cauda inferior ≥ 1/3 da barra e fechamento no terço superior (de baixa: o espelho)">Reversão</button>
+        <button class="tg" data-k="ema" aria-pressed="false" title="EMA20 do H1 (referência das barras de gap)">EMA20</button>
+      </div>
+      <div id="ro-struct" class="ro-pred ro-struct" hidden></div>
       <div id="ro-pred" class="ro-pred" hidden></div>
       <div id="chart" class="chart" aria-label="Gráfico de candles do Ger40 H1"></div>
       <div class="chart-foot">Marcadores só nas previsões entre as <b>10% mais confiantes</b>. Horário do servidor (Berlim), igual ao MT5.</div>

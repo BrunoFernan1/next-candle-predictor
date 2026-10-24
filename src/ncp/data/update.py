@@ -3,12 +3,14 @@
 Uso: python -m ncp.data.update [--full]
   (padrão) incremental: lê os últimos N candles fechados (config data.incremental_candles)
   --full: lê todo o histórico que o terminal permite
+Atualiza o timeframe principal (market.timeframe), os de data.extra_timeframes (ex.: M30) e o H1
+dos outros ativos de features.cross_assets (pacote 2).
 """
 import argparse
 
 from ncp.config import get_settings
 from ncp.data import bronze, mt5_source
-from ncp.data.quality import print_report, quality_report
+from ncp.data.quality import print_report, quality_report, timeframe_hours
 
 
 def needs_full_reload(fetched_oldest, stored_last) -> bool:
@@ -16,33 +18,51 @@ def needs_full_reload(fetched_oldest, stored_last) -> bool:
     return stored_last is not None and fetched_oldest > stored_last
 
 
-def run(full: bool = False) -> None:
-    settings = get_settings()
-    symbol = settings["market"]["symbol"]
-    timeframe = settings["market"]["timeframe"]
-    table = bronze.bronze_table(symbol, timeframe)
+def all_timeframes() -> list[str]:
+    s = get_settings()
+    return [s["market"]["timeframe"]] + list(s["data"].get("extra_timeframes", []))
 
-    engine = bronze.get_engine()
+
+def extra_symbols() -> list[str]:
+    """Outros ativos (H1) usados como informação para o Ger40, sem repetição, na ordem da config."""
+    groups = get_settings()["features"].get("cross_assets", {})
+    return list(dict.fromkeys(s for symbols in groups.values() for s in symbols))
+
+
+def targets() -> list[tuple[str, str]]:
+    symbol = get_settings()["market"]["symbol"]
+    return [(symbol, tf) for tf in all_timeframes()] + [(s, "H1") for s in extra_symbols()]
+
+
+def update_timeframe(engine, symbol: str, timeframe: str, full: bool) -> None:
+    """Precisa de uma sessão MT5 aberta (mt5_source.mt5_session)."""
+    table = bronze.bronze_table(symbol, timeframe)
     bronze.ensure_table(engine, table)
     stored_last = bronze.last_datetime(engine, table)
     if stored_last is None and not full:
-        print("Bronze vazia: fazendo carga completa.")
+        print(f"{table} vazia: fazendo carga completa.")
         full = True
 
-    with mt5_source.mt5_session():
-        count = mt5_source.max_closed_candles() if full else settings["data"]["incremental_candles"]
-        df = mt5_source.fetch_closed_candles(symbol, timeframe, count)
-
-        if not full and not df.empty and needs_full_reload(df["datetime"].min(), stored_last):
-            print(f"AVISO: buraco entre o último gravado ({stored_last}) e o mais antigo lido "
-                  f"({df['datetime'].min()}). Fazendo carga completa.")
-            df = mt5_source.fetch_closed_candles(symbol, timeframe, mt5_source.max_closed_candles())
+    count = mt5_source.max_closed_candles() if full else get_settings()["data"]["incremental_candles"]
+    df = mt5_source.fetch_closed_candles(symbol, timeframe, count)
+    if not full and not df.empty and needs_full_reload(df["datetime"].min(), stored_last):
+        print(f"AVISO: buraco entre o último gravado ({stored_last}) e o mais antigo lido "
+              f"({df['datetime'].min()}). Fazendo carga completa.")
+        df = mt5_source.fetch_closed_candles(symbol, timeframe, mt5_source.max_closed_candles())
 
     written = bronze.upsert(engine, table, df, symbol, timeframe)
-    new_last = bronze.last_datetime(engine, table)
-    print(f"{table}: {written} candles lidos/gravados | último antes: {stored_last} | último agora: {new_last}")
+    print(f"{table}: {written} candles lidos/gravados | último antes: {stored_last} | "
+          f"último agora: {bronze.last_datetime(engine, table)}")
 
-    print_report(quality_report(bronze.read_bronze(engine, table)))
+
+def run(full: bool = False) -> None:
+    engine = bronze.get_engine()
+    with mt5_source.mt5_session():
+        for symbol, tf in targets():
+            update_timeframe(engine, symbol, tf, full)
+    for symbol, tf in targets():
+        table = bronze.bronze_table(symbol, tf)
+        print_report(quality_report(bronze.read_bronze(engine, table), timeframe_hours(tf)), table)
 
 
 def main() -> None:

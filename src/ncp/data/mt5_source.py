@@ -1,6 +1,7 @@
 """Acesso SOMENTE LEITURA ao MetaTrader5.
 
-Usa apenas initialize/shutdown, terminal_info, symbol_select, symbol_info_tick e copy_rates_from_pos.
+Usa apenas initialize/shutdown, terminal_info, symbol_select, symbol_info_tick e copy_rates_from_pos
+(e symbols_get, autorizado em 2026-10-19 para listar os símbolos da corretora).
 Nenhuma função de negociação (order_send, order_check, ...) pode ser usada neste projeto.
 """
 from contextlib import contextmanager
@@ -11,6 +12,7 @@ import pandas as pd
 TIMEFRAMES = {
     "M5": mt5.TIMEFRAME_M5,
     "M15": mt5.TIMEFRAME_M15,
+    "M30": mt5.TIMEFRAME_M30,
     "H1": mt5.TIMEFRAME_H1,
 }
 

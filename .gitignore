@@ -13,3 +13,4 @@ infra/mlflow/
 data/walk_forward/
 data/live_model/
 data/dl_cache/
+data/lab_cache/

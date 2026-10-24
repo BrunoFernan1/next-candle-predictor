@@ -47,6 +47,9 @@
   const volume = chart.addSeries(LWC.HistogramSeries, { priceScaleId: "vol", priceFormat: { type: "volume" }, lastValueVisible: false, priceLineVisible: false });
   chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
   const markers = LWC.createSeriesMarkers(candles, []);
+  const structMarkers = LWC.createSeriesMarkers(candles, []);
+  const emaLine = chart.addSeries(LWC.LineSeries, { color: C.text, lineWidth: 1, priceLineVisible: false,
+    lastValueVisible: false, crosshairMarkerVisible: false, visible: false });
 
   const volColor = (b) => (b.close >= b.open ? "rgba(57,135,229,0.35)" : "rgba(230,103,103,0.35)");
   function toBar(c) { return { time: toTs(c.time), open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume }; }
@@ -82,6 +85,7 @@
     $("ro-c").textContent = nf2.format(b.close);
     $("ro-chg").textContent = chg === null ? "—" : `${chg >= 0 ? "+" : ""}${chg.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%`;
     $("ro-v").textContent = nf0.format(b.volume);
+    showStructure(time);
     const p = state.predByTime.get(time);
     const box = $("ro-pred");
     if (p) {
@@ -96,6 +100,62 @@
     state.hovering = Boolean(param.time);
     showReadout(param.time ?? state.lastTime);
   });
+
+  // ------------------------------------------------------------------ estrutura (Brooks): conferência das regras
+  const struct = { rows: [], byTime: new Map(), on: new Set(), loaded: false };
+  try { JSON.parse(localStorage.getItem("ncp.struct") || "[]").forEach((k) => struct.on.add(k)); } catch { /* sem storage */ }
+  const saveStruct = () => { try { localStorage.setItem("ncp.struct", JSON.stringify([...struct.on])); } catch { /* sem storage */ } };
+
+  function renderStructure() {
+    document.querySelectorAll(".tg").forEach((b) => b.setAttribute("aria-pressed", String(struct.on.has(b.dataset.k))));
+    emaLine.applyOptions({ visible: struct.on.has("ema") });
+    const ms = [], on = (k) => struct.on.has(k), min = Number($("mc-min").value) || 1;
+    for (const r of struct.rows) {
+      const time = toTs(r.time);
+      if (on("swing") && r.swing) ms.push({ time, position: r.swing === "topo" ? "aboveBar" : "belowBar", shape: "circle", size: 0.5, color: C.text, text: r.swing === "topo" ? "T" : "F" });
+      if (on("hl") && r.h) ms.push({ time, position: "belowBar", shape: "arrowUp", size: 0.6, color: C.up, text: `H${r.h}` });
+      if (on("hl") && r.l) ms.push({ time, position: "aboveBar", shape: "arrowDown", size: 0.6, color: C.down, text: `L${r.l}` });
+      if (on("mc") && r.mc_bull_end >= min) ms.push({ time, position: "aboveBar", shape: "square", size: 0.5, color: C.up, text: `MC${r.mc_bull_end}↑` });
+      if (on("mc") && r.mc_bear_end >= min) ms.push({ time, position: "belowBar", shape: "square", size: 0.5, color: C.down, text: `MC${r.mc_bear_end}↓` });
+      if (on("pattern") && r.pattern) ms.push({ time, position: "aboveBar", shape: "circle", size: 0.4, color: C.muted, text: r.pattern });
+      if (on("rev") && r.reversal) ms.push({ time, position: r.reversal > 0 ? "belowBar" : "aboveBar", shape: "circle", size: 0.4, color: r.reversal > 0 ? C.up : C.down, text: r.reversal > 0 ? "R↑" : "R↓" });
+    }
+    structMarkers.setMarkers(ms);
+    if (!state.hovering) showReadout(state.lastTime);
+  }
+
+  function showStructure(time) {
+    const box = $("ro-struct"), r = struct.byTime.get(time);
+    if (!struct.on.size || !r) { box.hidden = true; return; }
+    const parts = [`<span>Estrutura:</span>`];
+    if (r.swing) parts.push(`<span><b>${r.swing === "topo" ? "Topo" : "Fundo"} de swing</b> (conhecido no fechamento da barra seguinte)</span>`);
+    if (r.h) parts.push(`<span>sinal <b>H${r.h}</b></span>`);
+    if (r.l) parts.push(`<span>sinal <b>L${r.l}</b></span>`);
+    parts.push(`<span>contagem H <b>${r.h_count}</b> · L <b>${r.l_count}</b></span>`);
+    parts.push(`<span>micro canal ↑ <b>${r.mc_bull}</b> · ↓ <b>${r.mc_bear}</b> barras</span>`);
+    if (r.ema_gap !== null) parts.push(`<span>gap da EMA20 <b>${r.ema_gap === 0 ? "toca a média" : `${Math.abs(r.ema_gap)} barra(s) ${r.ema_gap > 0 ? "acima" : "abaixo"}`}</b></span>`);
+    if (r.reversal) parts.push(`<span>reversão <b>${r.reversal > 0 ? "de alta" : "de baixa"}</b></span>`);
+    if (r.pattern) parts.push(`<span><b>${r.pattern}</b></span>`);
+    box.innerHTML = parts.join("");
+    box.hidden = false;
+  }
+
+  async function loadStructure() {
+    const d = await getJSON(`/api/structure?limit=${state.bars.size || 500}`);
+    struct.rows = d.rows;
+    struct.byTime = new Map(d.rows.map((r) => [toTs(r.time), r]));
+    if (!struct.loaded && !$("mc-min").value) $("mc-min").value = d.mc_default_min;
+    struct.loaded = true;
+    emaLine.setData(d.rows.map((r) => ({ time: toTs(r.time), value: r.ema })));
+    renderStructure();
+  }
+  document.querySelectorAll(".tg").forEach((b) => b.addEventListener("click", () => {
+    const k = b.dataset.k;
+    if (struct.on.has(k)) struct.on.delete(k); else struct.on.add(k);
+    saveStruct();
+    if (!struct.loaded) loadStructure().catch((e) => console.error(e)); else renderStructure();
+  }));
+  $("mc-min").addEventListener("input", renderStructure);
 
   // ------------------------------------------------------------------ previsões
   const topBand = () => Math.min(...(state.meta?.coverage_bands ?? [0.1]));
@@ -216,7 +276,7 @@
       const msg = JSON.parse(ev.data);
       window.dispatchEvent(new CustomEvent("ncp:event", { detail: msg }));   // guia Desempenho (perf.js)
       if (msg.type === "candle") upsertBar(msg.candle);
-      else if (msg.type === "closed") getJSON("/api/candles").then((d) => setAllBars(d.candles));   // valores finais dos fechados
+      else if (msg.type === "closed") getJSON("/api/candles").then((d) => { setAllBars(d.candles); if (struct.loaded) loadStructure(); });   // valores finais dos fechados
       else if (msg.type === "status") applyStatus(msg.status);
       else if (msg.type === "prediction" || msg.type === "predictions_updated") loadPredictions();
     };
@@ -235,6 +295,7 @@
     chart.timeScale().setVisibleLogicalRange({ from: c.candles.length - 120, to: c.candles.length + 4 });
     applyStatus(st);
     await loadPredictions();
+    if (struct.on.size) loadStructure().catch((e) => console.error(e));
     connect();
   }
   init().catch((e) => { chip("chip-app", "bad", "erro", String(e)); console.error(e); });
