@@ -137,7 +137,8 @@ def candle_reference(client: MlflowClient, mv) -> dict:
 
 def target_model_names(settings) -> list[str]:
     """Modelos registrados dos alvos alternativos (targets.<alvo>.registered_model_name)."""
-    return [cfg["registered_model_name"] for cfg in settings.get("targets", {}).values() if cfg.get("registered_model_name")]
+    names = [cfg["registered_model_name"] for cfg in settings.get("targets", {}).values() if cfg.get("registered_model_name")]
+    return list(dict.fromkeys(names))   # vários alvos podem ser versões do mesmo modelo (ex.: candle_n1 e candle_n123)
 
 
 # ---------------------------------------------------------------- promoção

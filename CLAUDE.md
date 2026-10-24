@@ -125,6 +125,18 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
 - Experimento C (`direcao_longa`: direção binária em n = 4, 6, 8, 12 e "fim_dia", RF sem peso, 24 folds,
   2026-10-24): NÃO venceu as linhas de base em nenhuma saída (log-loss média 0,68936 x 0,68905 persistência
   e 0,68910 taxa constante; nenhuma diferença significativa). Não segue no funil.
+- Sequência de 3 candles (`candle_n123`: máxima/mínima/amplitude de t+1..t+3 em relação ao close[t], mesmos
+  parâmetros do candle_n1; 2026-10-24): venceu as 4 linhas de base nas 9 saídas no laboratório e no walk-forward
+  completo; no HOLDOUT falhou só a amplitude de t+3 x sazonal (p = 0,125). Com OK do usuário (aprovação parcial),
+  registrada como v2 de `ger40_h1_candle` via `registrar_alvo.bat --alvo candle_n123 --aprovacao-parcial`: tags
+  `saidas_aprovadas_holdout`/`saidas_nao_aprovadas`/`aprovacao_parcial`; o app só mostra as aprovadas. Sem a
+  opção, o registro continua exigindo todas as saídas aprovadas.
+- Sequência no app: o alvo vem do modelo carregado (v1 = 1 candle, v2 = 3 candles; trocar = promover). Gráfico
+  com até 3 faixas (t+1..t+3) nas posições dos candles, rótulos máx/mín no eixo só de t+1, "Faixas anteriores"
+  só de t+1; card "Próximos candles" (tabela por candle); leitura sob o cursor com as faixas previstas 1, 2 e 3
+  candles antes. Saídas que cairiam na semana seguinte ficam ocultas (`valido`; hora do último candle de sexta
+  medida na base = 21h). Guia Desempenho com seletor de candle (cor = componente). Retreino usa o alvo do
+  champion (tag `alvo`) e herda a aprovação por saída.
 - Registro de alvos (etapa 7a, MLflow rodando): `scripts\registrar_alvo.bat --alvo candle_n1`
   (`ncp.training.target_register`): exige holdout aprovado; treina até `holdout_end`; calibração FIXA com
   as previsões fora da amostra dos `calibration_months` meses até o fim do treino; registra
@@ -132,7 +144,7 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   `<saída>_q<q>` em % do fechamento) com alias `challenger`. Promoção manual:
   `scripts\promote_model.bat <versão> --alvo candle_n1`. v1 registrada em 2026-10-24 (treinada até
   2026-10-16 20:00; features ao vivo x treino conferidas: diferença zero).
-- App e formato do candle (7a): carrega o champion de `ger40_h1_candle` (`live.candle_target`; cópia local
+- App e formato do candle (7a): carrega o champion de `ger40_h1_candle` (`live.candle_model`; cópia local
   em `data/live_model/ger40_h1_candle/`) e, a cada candle fechado, prevê com a MESMA linha de features da
   direção; log em `predictions_ger40_h1_candle_n1` (uma por candle/versão; `real_*` resolvido pelo mesmo
   `TargetSpec.compute` do treino) e `GET /api/candle_predictions`. Sem esse modelo (ou com falha nele), a

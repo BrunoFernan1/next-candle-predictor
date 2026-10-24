@@ -88,7 +88,7 @@
     $("ro-chg").textContent = chg === null ? "—" : `${chg >= 0 ? "+" : ""}${chg.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%`;
     $("ro-v").textContent = nf0.format(b.volume);
     showStructure(time);
-    showShape(time, prev?.time);
+    showShape(time);
     const p = state.predByTime.get(time);
     const box = $("ro-pred");
     if (p) {
@@ -160,9 +160,10 @@
   }));
   $("mc-min").addEventListener("input", renderStructure);
 
-  // ------------------------------------------------------------------ formato do candle (faixa prevista)
-  // Na posição do candle previsto: faixa de 80% da máxima e da mínima (lavado neutro, sem direção) e as medianas
-  // (traços). Desenhada ATRÁS dos candles: o candle real, quando existir, aparece por cima para comparar.
+  // ------------------------------------------------------------------ formato do candle (faixas previstas)
+  // Nas posições dos candles previstos (t+1, t+2, t+3): faixa de 80% da máxima e da mínima (lavado neutro, sem
+  // direção) e as medianas (traços). Desenhadas ATRÁS dos candles: o candle real, quando existir, aparece por cima.
+  // Só saídas aprovadas no holdout e que não atravessam o fim de semana (`aprovada` e `valido` da API).
   class ShapeBands {
     constructor() {
       this.items = [];
@@ -179,9 +180,9 @@
       target.useBitmapCoordinateSpace(({ context: ctx, horizontalPixelRatio: hr, verticalPixelRatio: vr }) => {
         const y = (p) => { const c = series.priceToCoordinate(p); return c === null ? null : c * vr; };
         for (const it of this.items) {
-          const idx = ts.timeToIndex(it.time, false);   // candle de referência; a faixa vai no candle seguinte
+          const idx = ts.timeToIndex(it.time, false);   // candle de referência; a faixa vai n posições depois
           if (idx === null) continue;
-          const x = ts.logicalToCoordinate(idx + 1), x0 = ts.logicalToCoordinate(idx);
+          const x = ts.logicalToCoordinate(idx + it.n), x0 = ts.logicalToCoordinate(idx + it.n - 1);
           if (x === null || x0 === null) continue;
           // largura = a posição inteira menos 2px (aparece em volta do candle real; vizinhas não se tocam)
           const next = it.kind === "next", cx = x * hr, w = Math.max(next ? 7 : 1, Math.abs(x - x0) - 2) * hr;
@@ -206,56 +207,67 @@
   const shape = { list: [], byCandle: new Map(), on: new Set(["next"]), lines: [] };
   try { const saved = localStorage.getItem("ncp.shape"); if (saved) shape.on = new Set(JSON.parse(saved)); } catch { /* sem storage */ }
 
-  const byComp = (p) => Object.fromEntries(p.outputs.map((o) => [o.component, o]));
-  const signed = (v, sign) => `${sign < 0 ? "−" : "+"}${nf1.format(v)}`;
+  // pontos em relação ao fechamento: máxima acima (+), mínima abaixo (−). Em t+2/t+3 a máxima pode ficar abaixo
+  // do fechamento (preço caiu) e a mínima acima (preço subiu): o sinal mostrado é o do valor real.
+  const signed = (v, sign) => { const x = sign < 0 ? -v : v; return `${x < 0 ? "−" : "+"}${nf1.format(Math.abs(x))}`; };
+  const outOf = (p, comp, n) => p.outputs.find((o) => o.component === comp && o.n === n);
+  const usable = (o) => Boolean(o && o.aprovada && o.valido);
+  const horizonsOf = (p) => [...new Set(p.outputs.map((o) => o.n))].sort((a, b) => a - b);
   function currentShape() {
     const s = state.status, lp = s?.latest_candle_prediction;
     return lp && s.mt5_ok && s.last_closed === lp.candle_datetime ? lp : null;
   }
-  function shapeItem(p, kind) {
-    const c = byComp(p);
-    return c.maxima && c.minima ? { time: toTs(p.candle_datetime), hi: c.maxima.levels, lo: c.minima.levels, kind } : null;
+  function shapeItem(p, n, kind) {
+    const hi = outOf(p, "maxima", n), lo = outOf(p, "minima", n);
+    return usable(hi) && usable(lo) ? { time: toTs(p.candle_datetime), n, hi: hi.levels, lo: lo.levels, kind } : null;
   }
   function renderShape() {
     document.querySelectorAll(".tg[data-s]").forEach((b) => b.setAttribute("aria-pressed", String(shape.on.has(b.dataset.s))));
     const cur = currentShape(), items = [];
     if (shape.on.has("past")) shape.list.filter((p) => !cur || p.candle_datetime !== cur.candle_datetime)
-      .forEach((p) => items.push(shapeItem(p, "past")));
-    if (cur && shape.on.has("next")) items.push(shapeItem(cur, "next"));
+      .forEach((p) => items.push(shapeItem(p, 1, "past")));   // só t+1: as outras se sobreporiam no mesmo candle
+    if (cur && shape.on.has("next")) horizonsOf(cur).forEach((n) => items.push(shapeItem(cur, n, "next")));
     shapeBands.setItems(items.filter(Boolean));
-    shape.lines.forEach((l) => candles.removePriceLine(l));   // rótulos das medianas no eixo de preço
+    shape.lines.forEach((l) => candles.removePriceLine(l));   // rótulos das medianas de t+1 no eixo de preço
     shape.lines = [];
-    const c = cur && shape.on.has("next") ? byComp(cur) : null;
-    if (c?.maxima && c?.minima) {
-      shape.lines = [["máx", c.maxima.levels[1]], ["mín", c.minima.levels[1]]].map(([title, price]) => candles.createPriceLine({
+    const hi = cur && shape.on.has("next") ? outOf(cur, "maxima", 1) : null, lo = cur ? outOf(cur, "minima", 1) : null;
+    if (usable(hi) && usable(lo)) {
+      shape.lines = [["máx", hi.levels[1]], ["mín", lo.levels[1]]].map(([title, price]) => candles.createPriceLine({
         price, title, color: C.muted, lineVisible: false, axisLabelVisible: true, axisLabelColor: "#383835", axisLabelTextColor: C.ghostLine }));
     }
     renderShapeCard(cur);
   }
 
-  function showShape(time, prevTime) {
+  function showShape(time) {
     const box = $("ro-shape");
-    const cur = currentShape();   // a faixa do candle em `time` foi prevista no candle anterior (prevTime)
-    const p = prevTime === undefined ? null
-      : shape.byCandle.get(prevTime) ?? (cur && toTs(cur.candle_datetime) === prevTime ? cur : null);
-    if (!p || !shape.on.size) { box.hidden = true; return; }
-    const c = byComp(p);
-    const fmt = (o, sign) => `${signed(o.points[0], sign)} a ${signed(o.points[2], sign)} pts (mediana ${signed(o.points[1], sign)})`;
-    const parts = [`<span>Faixa prevista no candle das ${fmtStr(p.candle_datetime)} (v${p.model_version}):</span>`];
-    if (c.maxima) parts.push(`<span>máx <b>${fmt(c.maxima, 1)}</b></span>`);
-    if (c.minima) parts.push(`<span>mín <b>${fmt(c.minima, -1)}</b></span>`);
-    if (c.amplitude) parts.push(`<span>amplitude <b>${nf1.format(c.amplitude.points[0])} a ${nf1.format(c.amplitude.points[2])} pts</b></span>`);
-    const real = [["maxima", "máx", 1], ["minima", "mín", -1], ["amplitude", "amplitude", 0]].filter(([k]) => c[k]?.status === "resolvido").map(([k, label, sign]) => {
-      const o = c[k], inside = o.real_pct >= o.pct[0] && o.real_pct <= o.pct[2];
-      return `${label} ${sign ? signed(o.real_points, sign) : nf1.format(o.real_points)} <span class="${inside ? "in" : "out"}">${inside ? "✓ dentro" : "✗ fora"}</span>`;
-    });
-    if (real.length) parts.push(`<span>real: ${real.join(" · ")}</span>`);
-    box.innerHTML = parts.join("");
+    if (!shape.on.size) { box.hidden = true; return; }
+    const times = [...state.bars.keys()], i = times.indexOf(time), cur = currentShape();
+    const predAt = (t) => shape.byCandle.get(t) ?? (cur && toTs(cur.candle_datetime) === t ? cur : null);
+    const range = (o, sign) => `${signed(o.points[0], sign)} a ${signed(o.points[2], sign)} (${signed(o.points[1], sign)})`;
+    const check = (o) => {
+      if (o.status !== "resolvido") return "";
+      const inside = o.real_pct >= o.pct[0] && o.real_pct <= o.pct[2];
+      return ` <span class="${inside ? "in" : "out"}">${inside ? "✓" : "✗"}</span>`;
+    };
+    const parts = [];
+    for (let n = 1; n <= 3 && i - n >= 0; n++) {
+      const p = predAt(times[i - n]);
+      if (!p) continue;
+      const hi = outOf(p, "maxima", n), lo = outOf(p, "minima", n);
+      if (!usable(hi) || !usable(lo)) continue;
+      const amp = outOf(p, "amplitude", n);
+      const ampTxt = usable(amp) ? ` · amplitude ${nf1.format(amp.points[0])} a ${nf1.format(amp.points[2])}${check(amp)}` : "";
+      parts.push(`<span>prevista ${n === 1 ? "1 candle" : `${n} candles`} antes (${fmtStr(p.candle_datetime)}, v${p.model_version}): `
+        + `máx <b>${range(hi, 1)}</b>${check(hi)} · mín <b>${range(lo, -1)}</b>${check(lo)}${ampTxt} pts</span>`);
+    }
+    if (!parts.length) { box.hidden = true; return; }
+    box.innerHTML = `<span>Faixas previstas para este candle (80%, mediana entre parênteses):</span>` + parts.join("");
     box.hidden = false;
   }
 
   function renderShapeCard(cur) {
     const m = state.status?.candle_model, body = $("shape-body");
+    $("shape-title").textContent = (m?.horizons?.length ?? 1) > 1 ? "Próximos candles" : "Próximo candle";
     if (!m?.ok) {
       $("shape-sub").textContent = "indisponível";
       body.innerHTML = emptyState(m?.error ?? "Modelo do formato do candle não carregado.");
@@ -269,18 +281,25 @@
       return;
     }
     $("shape-sub").textContent = `candle das ${fmtStr(cur.candle_datetime)} · v${cur.model_version}`;
-    const c = byComp(cur);
-    const row = (o, label, sub, sign) => `<div class="shape-row">
-        <div class="s-label">${label}<small>${sub}</small></div>
-        <div class="s-med">${sign ? signed(o.points[1], sign) : nf1.format(o.points[1])}<small>pts</small></div>
-        <div class="s-level">${o.levels ? nf1.format(o.levels[1]) : ""}</div>
-        <div class="s-range">faixa 80%: ${sign ? `${signed(o.points[0], sign)} a ${signed(o.points[2], sign)}` : `${nf1.format(o.points[0])} a ${nf1.format(o.points[2])}`} pts${o.levels ? ` · ${nf1.format(o.levels[0])} a ${nf1.format(o.levels[2])}` : ""}</div>
-      </div>`;
-    body.innerHTML = [c.maxima && row(c.maxima, "Máxima", "acima do fechamento", 1),
-      c.minima && row(c.minima, "Mínima", "abaixo do fechamento", -1),
-      c.amplitude && row(c.amplitude, "Amplitude", "máxima − mínima", 0)].filter(Boolean).join("")
+    const hs = horizonsOf(cur);
+    const cell = (comp, n, sign) => {
+      const o = outOf(cur, comp, n);
+      if (!o) return `<td class="sc-none">—</td>`;
+      if (!o.aprovada) return `<td class="sc-none" title="Não venceu todas as linhas de base no holdout: não é mostrada">—<small>não aprovada</small></td>`;
+      if (!o.valido) return `<td class="sc-none" title="O candle cairia na semana seguinte (o modelo não foi treinado para isso)">—<small>fim de semana</small></td>`;
+      const fmt = (v) => (sign ? signed(v, sign) : nf1.format(v));
+      return `<td><b>${fmt(o.points[1])}</b>${o.levels ? `<small>${nf1.format(o.levels[1])}</small>` : ""}<small>${fmt(o.points[0])} a ${fmt(o.points[2])}</small></td>`;
+    };
+    const row = (comp, label, sub, sign) => `<tr><th scope="row">${label}<small>${sub}</small></th>${hs.map((n) => cell(comp, n, sign)).join("")}</tr>`;
+    const outs = m.outputs ?? [], approved = m.approved_outputs ?? outs;
+    const notApproved = outs.filter((o) => !approved.includes(o));
+    body.innerHTML = `<table class="shape-table"><thead><tr><th></th>${hs.map((n) => `<th>${n === 1 ? "Próximo" : `+${n}`}</th>`).join("")}</tr></thead><tbody>`
+      + row("maxima", "Máxima", "pts em relação ao fech.", 1) + row("minima", "Mínima", "pts em relação ao fech.", -1)
+      + row("amplitude", "Amplitude", "pts (máx − mín)", 0) + "</tbody></table>"
       + (m.proven_edge ? `<span class="badge good" title="Treinado até ${m.trained_until}"><span class="b-ico">✓</span>Venceu as linhas de base no holdout</span>`
-        : `<span class="badge"><span class="b-dot"></span>Sem vantagem comprovada</span>`);
+        : notApproved.length < outs.length
+          ? `<span class="badge good" title="Não aprovada(s) e não mostrada(s): ${notApproved.join(", ")}. Treinado até ${m.trained_until}"><span class="b-ico">✓</span>As saídas mostradas venceram as linhas de base no holdout</span>`
+          : `<span class="badge"><span class="b-dot"></span>Sem vantagem comprovada</span>`);
   }
 
   const loadShape = () => getJSON("/api/candle_predictions").then((d) => {

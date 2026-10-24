@@ -59,7 +59,7 @@
           <span><i class="lg-status good">✓</i>acerto</span>
           <span><i class="lg-status bad">✗</i>erro</span>
           <span><i class="lg-status pending">●</i>pendente</span>
-          <span title="Faixa onde devem cair 8 em cada 10 máximas (acima) e mínimas (abaixo) do candle; traços = medianas"><i class="lg-ghost" aria-hidden="true"></i>faixa prevista (80%)</span>
+          <span title="Faixa onde devem cair 8 em cada 10 máximas (acima) e mínimas (abaixo) dos próximos candles; traços = medianas"><i class="lg-ghost" aria-hidden="true"></i>faixa prevista (80%)</span>
         </div>
       </div>
       <div class="struct-bar" role="group" aria-label="Marcadores de estrutura (Al Brooks), para conferir as regras das features">
@@ -73,8 +73,8 @@
         <button class="tg" data-k="ema" aria-pressed="false" title="EMA20 do H1 (referência das barras de gap)">EMA20</button>
         <span class="struct-sep" aria-hidden="true"></span>
         <span class="struct-label" title="Máxima e mínima previstas para o candle (modelo do formato do candle)">Formato</span>
-        <button class="tg" data-s="next" aria-pressed="true" title="Faixa prevista da máxima e da mínima do próximo candle, na posição dele">Próximo candle</button>
-        <button class="tg" data-s="past" aria-pressed="false" title="Faixas previstas nos candles anteriores, para conferir quantas máximas e mínimas caíram dentro">Faixas anteriores</button>
+        <button class="tg" data-s="next" aria-pressed="true" title="Faixas previstas da máxima e da mínima dos próximos candles, nas posições deles">Próximos candles</button>
+        <button class="tg" data-s="past" aria-pressed="false" title="Faixas previstas (1 candle antes) nos candles anteriores, para conferir quantas máximas e mínimas caíram dentro">Faixas anteriores</button>
       </div>
       <div id="ro-struct" class="ro-pred ro-struct" hidden></div>
       <div id="ro-shape" class="ro-pred ro-shape" hidden></div>
@@ -86,12 +86,12 @@
     <aside class="side">
       <section class="card">
         <div class="card-head">
-          <h2>Próximo candle</h2>
+          <h2 id="shape-title">Próximo candle</h2>
           <span class="card-sub" id="shape-sub">—</span>
         </div>
         <div id="shape-body"></div>
-        <p class="hint">Máxima e mínima do próximo candle em relação ao fechamento do candle de referência: <b>mediana</b> e faixa
-          onde devem cair <b>8 em cada 10</b> candles. Não prevê para onde o preço fecha.</p>
+        <p class="hint">Máxima e mínima de cada candle em relação ao fechamento do candle de referência: <b>mediana</b> (número
+          maior), nível de preço e faixa onde devem cair <b>8 em cada 10</b> candles. Não prevê para onde o preço fecha.</p>
       </section>
 
       <section class="card">
@@ -181,6 +181,10 @@
     </div>
 
     <div class="perf-group" id="perf-shape" hidden>
+      <div class="perf-filters" id="sp-hfilter" hidden>
+        <div class="seg" role="radiogroup" aria-label="Candle avaliado" id="sp-horizons"></div>
+        <span class="perf-updated">cada candle previsto em relação ao fechamento do candle de referência</span>
+      </div>
       <div id="sp-error" class="empty-state" hidden></div>
       <div id="sp-body" class="perf-body">
         <section class="card perf-summary">
