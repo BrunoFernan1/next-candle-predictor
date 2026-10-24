@@ -1,4 +1,5 @@
-"""Métricas de probabilidade, utilidade (cobertura x breakeven) e significância."""
+"""Métricas de probabilidade (binária e por classes), de quantis (pinball), utilidade (cobertura x
+breakeven) e significância."""
 import numpy as np
 import pandas as pd
 from sklearn import metrics
@@ -17,6 +18,45 @@ def probability_metrics(y: np.ndarray, p: np.ndarray) -> dict:
         "auc": float(metrics.roc_auc_score(y, p)) if len(np.unique(y)) > 1 else float("nan"),
         "brier": float(metrics.brier_score_loss(y, p)),
     }
+
+
+def class_logloss(y: np.ndarray, P: np.ndarray) -> np.ndarray:
+    """Log-loss por linha com várias classes: -log(P da classe observada). P: uma coluna por classe."""
+    P = np.clip(np.asarray(P, dtype=float), EPS, 1)
+    return -np.log(P[np.arange(len(P)), np.asarray(y).astype(int)])
+
+
+def class_metrics(y: np.ndarray, P: np.ndarray) -> dict:
+    """Brier = soma dos quadrados nas classes (escala diferente do Brier binário)."""
+    y, P = np.asarray(y).astype(int), np.asarray(P, dtype=float)
+    onehot = np.eye(P.shape[1])[y]
+    return {
+        "logloss": float(class_logloss(y, P).mean()),
+        "auc": float(metrics.roc_auc_score(y, P, multi_class="ovr")) if len(np.unique(y)) == P.shape[1]
+        else float("nan"),
+        "brier": float(((P - onehot) ** 2).sum(axis=1).mean()),
+        "acerto": float((P.argmax(axis=1) == y).mean()),
+    }
+
+
+def pinball(y: np.ndarray, Q: np.ndarray, quantiles) -> np.ndarray:
+    """Perda pinball por linha, média dos quantis. Q: uma coluna por quantil (mesma ordem de `quantiles`)."""
+    diff = np.asarray(y, dtype=float)[:, None] - np.asarray(Q, dtype=float)
+    q = np.asarray(quantiles, dtype=float)[None, :]
+    return np.maximum(q * diff, (q - 1) * diff).mean(axis=1)
+
+
+def quantile_metrics(y: np.ndarray, Q: np.ndarray, quantiles) -> dict:
+    """Pinball + fração do alvo abaixo de cada quantil previsto (calibração: deve ficar perto de q) e
+    dentro da faixa entre o primeiro e o último quantil (ideal = último q - primeiro q)."""
+    y, Q = np.asarray(y, dtype=float), np.asarray(Q, dtype=float)
+    out = {"pinball": float(pinball(y, Q, quantiles).mean())}
+    for i, q in enumerate(quantiles):
+        out[f"abaixo_q{q:g}"] = float((y <= Q[:, i]).mean())
+    out["dentro_faixa"] = float(((y >= Q[:, 0]) & (y <= Q[:, -1])).mean())
+    if 0.5 in quantiles:
+        out["mae_mediana"] = float(np.abs(y - Q[:, list(quantiles).index(0.5)]).mean())
+    return out
 
 
 def calibration_table(y: np.ndarray, p: np.ndarray, bins: int) -> pd.DataFrame:

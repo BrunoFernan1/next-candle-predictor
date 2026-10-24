@@ -39,6 +39,31 @@ reversal_close_zone = 0.3333333333333333
 horizons = [1, 2, 3]         # n candles à frente: close[t+n] > close[t]
 exclude_weekend_crossing = true
 
+# Alvos alternativos (Etapa 0 da mudança de alvo, aprovada em 2026-10-24; ncp.features.target), usados
+# por `scripts\lab.bat --alvo <nome>`. O alvo padrão `direcao` (champion) é o de [target] acima.
+# Formato de [targets.<nome>]:
+#   family = "direcao" | "direcao_zona_morta" | "formato_candle"
+#   horizons = [...]                    (direcao aceita também "fim_dia")
+#   dead_zone_multiples = [...]         (direcao_zona_morta: um por horizonte)
+#   components = ["maxima", "minima", "amplitude"] e quantiles = [...]   (formato_candle)
+#   reference_window = <candles>        (amplitude média de referência; zona morta e formato_candle)
+#   seasonal_window_days = <dias>       (formato_candle: linha de base amplitude_hora, mesma hora em D dias)
+#   calibration_months = <meses>        (formato_candle: calibração conformal da faixa, ncp.training.calibration)
+#   recipe = "<modelo>__<peso>" e baseline_rivals = [...]   (opcionais; padrão: os de [lab])
+# Os valores de cada experimento só entram aqui depois de aprovados pelo usuário.
+
+[targets.candle_n1]              # Experimento A (aprovado em 2026-10-24): formato do próximo candle
+family = "formato_candle"
+horizons = [1]
+components = ["maxima", "minima", "amplitude"]
+quantiles = [0.1, 0.5, 0.9]      # mediana = candle "desenhado"; 0,1–0,9 = faixa de 80%
+reference_window = 20            # ≈ 1 sessão (20–21 candles por dia, medido em 2026-10-24)
+seasonal_window_days = 20        # linha de base sazonal: mesma hora nos 20 dias anteriores (aprovado em 2026-10-24)
+calibration_months = 6           # calibração conformal com os 6 meses anteriores (K=6 x 12 testados em 2026-10-24)
+recipe = "lightgbm__sem_peso"    # RandomForest do scikit-learn não prevê quantis
+baseline_rivals = ["quantil_constante__sem_peso", "amplitude_anterior__sem_peso", "amplitude_media__sem_peso",
+                   "amplitude_hora__sem_peso"]
+
 [storage]
 sqlite_path = "data/database/database.db"
 
@@ -51,6 +76,7 @@ walk_forward_step_months = 1
 walk_forward_start = "2021-01"   # 1º mês de teste (>= 2 anos de treino no 1º fold)
 purge_candles = 3
 holdout_start = "2026-04-01"     # holdout FIXO (~6 meses na decisão); nunca mover
+holdout_end = "2026-10-16"       # último dia do holdout (sexta); depois disso = avaliação ao vivo
 
 [weighting]
 include_unweighted = true

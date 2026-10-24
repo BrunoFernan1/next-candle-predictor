@@ -17,7 +17,11 @@ em um gráfico de candlesticks. A decisão de operar é sempre do usuário, manu
 ## Escopo do MVP
 - Ativo: Ger40 (DAX Cash Index). Timeframe: H1. Horizontes: n = 1, 2, 3.
 - Target binário: close[t+n] > close[t] (empate/queda = 0). Excluir amostras cujo
-  horizonte atravessa o fim de semana. Zona morta (3 classes) = experimento futuro.
+  horizonte atravessa o fim de semana. Outros alvos (zona morta, horizontes maiores, formato do
+  candle) só no laboratório por enquanto (ver "Alvos alternativos" em Comandos).
+- Visão de longo prazo (usuário, 2026-10-24): prever o FORMATO dos próximos candles (direção, tamanho,
+  máxima, mínima) para desenhar no gráfico o candle/sequência mais provável. Projetar código genérico
+  no tipo de alvo, sem fixar "P(alta)" onde não for preciso.
 - Período de treino: a partir de 2019-01-22 (antes disso, sessão 08–21h incompatível).
 
 ## Fatos dos dados (medidos em 2026-10-11)
@@ -97,6 +101,26 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
   `medias` e a combinação dos 6 grupos de outros ativos pioraram com significância; os demais
   empataram ou pioraram em n=1). Nenhum grupo promovido; próximo passo aprovado = mudar o target
   (zona morta / horizontes maiores). Detalhes no MLflow `ger40_h1_laboratorio`.
+- Alvos alternativos (Etapa 0, 2026-10-24; `ncp.features.target.TargetSpec`): `scripts\lab.bat --alvo <nome>`
+  roda controle x linhas de base para um alvo de `[targets.<nome>]` (sem `--experimentos`, registra só o
+  controle; com grupos, também grupos x controle). Famílias: `direcao` (binário; horizonte n ou "fim_dia"),
+  `direcao_zona_morta` (3 classes: neutro se |movimento| <= múltiplo x amplitude média dos últimos
+  `reference_window` candles) e `formato_candle` (quantis da máxima, mínima e amplitude do candle t+n em %
+  do close[t]; modelo `lightgbm` com objective quantile; ingênuos `quantil_constante`, `amplitude_anterior`,
+  `amplitude_media`, que leem as colunas `aux_*`, nunca vistas pelos modelos). Perda: log-loss (binário e
+  classes) ou pinball (quantis). Purga = max(`purge_candles`, maior horizonte). Saídas viram a coluna
+  `horizon` das previsões e o sufixo das métricas (`n4`, `fim_dia`, `maxima_n1`). Sem `--alvo`, tudo
+  continua igual ao alvo do champion (mesmas chaves de cache e métricas). `--folds todos` = walk-forward
+  completo; `--calibracao 6 12` testa a calibração conformal (`ncp.training.calibration`: deslocamento por
+  quantil, em larguras da faixa, estimado nas previsões fora da amostra dos K meses anteriores).
+  Linha de base sazonal `amplitude_hora` (mesma hora nos `seasonal_window_days` dias anteriores).
+- Holdout de alvos (MLflow rodando): `scripts\holdout_alvo.bat --alvo <nome>` (`ncp.training.target_holdout`;
+  UMA vez por alvo, `--force` para repetir): walk-forward mensal dentro do holdout (`holdout_start` até
+  `holdout_end` = 2026-10-16), calibração com `calibration_months` do alvo; não registra modelo.
+- Experimento A (`candle_n1`: máxima/mínima/amplitude do candle t+1, quantis 0,1/0,5/0,9, LightGBM, K=6):
+  venceu as 4 linhas de base com significância no laboratório (24 folds), no walk-forward completo
+  (63 folds, todos os anos) e no HOLDOUT (2026-10-24, run `holdout_candle_n1_20261024-1339`). É o primeiro
+  alvo com vantagem comprovada; ainda não está registrado nem no app.
 - Marcadores de estrutura (Brooks) no gráfico do app: botões "Estrutura" (`GET /api/structure`,
   `ncp.live.structure`) usam as MESMAS funções das features; servem para o usuário conferir as regras.
 - Testes: `venv\Scripts\python.exe -m pytest`.
