@@ -3,6 +3,10 @@
 - MLflow disponível: lê a versão do alias champion; se a cópia local for de outra versão,
   baixa a nova e apaga a antiga (só uma cópia em disco).
 - MLflow indisponível: usa a cópia local e avisa.
+
+Também carrega o champion do formato do candle (etapa 7a; alvo `live.candle_target`, modelo
+`targets.<alvo>.registered_model_name`), com cópia local própria em <model_cache_dir>/<nome do modelo>/.
+Sem ele, o app de direção continua normalmente.
 """
 import json
 import os
@@ -37,11 +41,7 @@ class LiveModel:
 
     def predict_all(self, features: pd.DataFrame) -> pd.DataFrame:
         """prob_up_<n> para cada linha com histórico suficiente (índice = o das linhas de entrada)."""
-        X = features[self.feature_columns]
-        schema = getattr(getattr(self.pyfunc, "metadata", None), "get_input_schema", lambda: None)()
-        if schema is not None:   # o MLflow exige os tipos exatos da assinatura (ex.: hour int32)
-            X = X.astype({c.name: c.type.to_numpy() for c in schema.inputs if c.name in X.columns})
-        return self.pyfunc.predict(X)
+        return self.pyfunc.predict(typed_input(self.pyfunc, features[self.feature_columns]))
 
     def predict(self, features: pd.DataFrame) -> dict[int, float]:
         out = self.predict_all(features)
@@ -52,6 +52,37 @@ class LiveModel:
         conf = abs(p - 0.5)
         hits = [b for b, thr in self.thresholds.get(horizon, {}).items() if conf >= thr]
         return min(hits) if hits else None
+
+
+def typed_input(pyfunc, X: pd.DataFrame) -> pd.DataFrame:
+    """O MLflow exige os tipos exatos da assinatura (ex.: hour int32)."""
+    schema = getattr(getattr(pyfunc, "metadata", None), "get_input_schema", lambda: None)()
+    if schema is not None:
+        X = X.astype({c.name: c.type.to_numpy() for c in schema.inputs if c.name in X.columns})
+    return X
+
+
+@dataclass
+class LiveCandleModel:
+    """Champion do formato do candle: quantis (calibrados) de cada saída em % do fechamento do candle."""
+    pyfunc: object
+    version: str
+    proven_edge: bool
+    trained_until: str
+    feature_columns: list[str]
+    target: str                                  # alvo de [targets.<nome>]
+    outputs: list[str]
+    quantiles: list[float]
+    source: str
+    warnings: list[str] = field(default_factory=list)
+    sequence_length: int = 1
+
+    def predict(self, features: pd.DataFrame) -> dict[str, list[float]]:
+        """{saída: [quantis em % do fechamento]} da última linha."""
+        from ncp.training.pyfunc_model import shape_column
+
+        out = self.pyfunc.predict(typed_input(self.pyfunc, features[self.feature_columns])).iloc[-1]
+        return {o: [float(out[shape_column(o, q)]) for q in self.quantiles] for o in self.outputs}
 
 
 def cache_dir() -> Path:
@@ -142,6 +173,41 @@ def load_champion() -> LiveModel:
         source=source, warnings=warnings, sequence_length=int(getattr(inner, "sequence_length", 1)),
         recipe=meta.get("recipe"), reference=meta.get("reference"), tags=meta["tags"],
     )
+
+
+def load_candle_model() -> tuple[LiveCandleModel | None, str | None]:
+    """(modelo, motivo de não ter). Nunca levanta exceção: sem ele, o app de direção segue normalmente."""
+    settings = get_settings()
+    target = settings["live"].get("candle_target")
+    name = settings.get("targets", {}).get(target or "", {}).get("registered_model_name")
+    if not name:
+        return None, "Nenhum modelo de formato do candle configurado (live.candle_target)."
+    try:
+        root = cache_dir() / name
+        root.mkdir(parents=True, exist_ok=True)
+        warnings = []
+        uri = os.environ.get("MLFLOW_TRACKING_URI")
+        if mlflow_available(uri):
+            mlflow.set_tracking_uri(uri)
+            client = MlflowClient()
+            if settings["mlflow"]["champion_alias"] not in client.get_registered_model(name).aliases:
+                return None, f"{name} ainda não tem champion (promova com promote_model.bat <versão> --alvo {target})."
+            meta, source = _download_champion(client, name, settings["mlflow"]["champion_alias"], root), "mlflow"
+        else:
+            meta, source = _local_copy(root), "cópia local"
+            warnings.append("MLflow indisponível: usando a cópia local do modelo do formato do candle.")
+        if meta is None:
+            return None, f"Sem cópia local de {name}: ligue o MLflow e reinicie o app."
+        pyfunc = mlflow.pyfunc.load_model(meta["path"])
+        inner = pyfunc.unwrap_python_model()
+        return LiveCandleModel(
+            pyfunc=pyfunc, version=meta["version"],
+            proven_edge=meta["tags"].get("vence_todas_linhas_de_base", "False") == "True",
+            trained_until=meta["tags"].get("treinado_ate", "?"), feature_columns=list(inner.feature_columns),
+            target=inner.target_name, outputs=list(inner.models_by_output), quantiles=list(inner.quantiles),
+            source=source, warnings=warnings), None
+    except Exception as e:
+        return None, f"Modelo do formato do candle indisponível: {e}"
 
 
 def direction(p: float) -> int:

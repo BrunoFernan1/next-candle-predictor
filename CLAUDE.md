@@ -120,7 +120,19 @@ infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora 
 - Experimento A (`candle_n1`: máxima/mínima/amplitude do candle t+1, quantis 0,1/0,5/0,9, LightGBM, K=6):
   venceu as 4 linhas de base com significância no laboratório (24 folds), no walk-forward completo
   (63 folds, todos os anos) e no HOLDOUT (2026-10-24, run `holdout_candle_n1_20261024-1339`). É o primeiro
-  alvo com vantagem comprovada; ainda não está registrado nem no app.
+  alvo com vantagem comprovada.
+- Registro de alvos (etapa 7a, MLflow rodando): `scripts\registrar_alvo.bat --alvo candle_n1`
+  (`ncp.training.target_register`): exige holdout aprovado; treina até `holdout_end`; calibração FIXA com
+  as previsões fora da amostra dos `calibration_months` meses até o fim do treino; registra
+  `targets.<alvo>.registered_model_name` (`ger40_h1_candle`, pyfunc `CandleShapeModel`: colunas
+  `<saída>_q<q>` em % do fechamento) com alias `challenger`. Promoção manual:
+  `scripts\promote_model.bat <versão> --alvo candle_n1`. v1 registrada em 2026-10-24 (treinada até
+  2026-10-16 20:00; features ao vivo x treino conferidas: diferença zero).
+- App e formato do candle (7a): carrega o champion de `ger40_h1_candle` (`live.candle_target`; cópia local
+  em `data/live_model/ger40_h1_candle/`) e, a cada candle fechado, prevê com a MESMA linha de features da
+  direção; log em `predictions_ger40_h1_candle_n1` (uma por candle/versão; `real_*` resolvido pelo mesmo
+  `TargetSpec.compute` do treino) e `GET /api/candle_predictions`. Sem esse modelo (ou com falha nele), a
+  direção segue normal com aviso. Ainda sem visual no gráfico (7b) e sem retreino/Desempenho (7c).
 - Marcadores de estrutura (Brooks) no gráfico do app: botões "Estrutura" (`GET /api/structure`,
   `ncp.live.structure`) usam as MESMAS funções das features; servem para o usuário conferir as regras.
 - Testes: `venv\Scripts\python.exe -m pytest`.

@@ -2,6 +2,9 @@
 
 A cada `poll_seconds`: publica o candle em formação. Quando um novo candle fecha:
 grava na bronze -> resolve previsões pendentes -> calcula features -> prevê -> grava no log.
+Com o modelo do formato do candle (etapa 7a), a MESMA linha de features também gera a previsão da máxima,
+mínima e amplitude do próximo candle, com log e resolução próprios (ncp.live.candle_predictions); falha
+nele não impede a previsão de direção.
 Só prevê candles que fecharam há no máximo `max_prediction_delay_hours` (sem retroativas).
 Todas as chamadas ao MT5 acontecem nesta thread (a lib não é thread-safe).
 """
@@ -19,8 +22,9 @@ import sqlalchemy
 from ncp.config import get_settings
 from ncp.data import bronze, mt5_source
 from ncp.features.build import build_features
-from ncp.live import predictions
-from ncp.live.model_loader import LiveModel
+from ncp.features.target import target_spec
+from ncp.live import candle_predictions, predictions
+from ncp.live.model_loader import LiveCandleModel, LiveModel
 
 
 @dataclass
@@ -35,6 +39,9 @@ class LiveState:
     latest_prediction: dict | None = None
     prediction_note: str | None = None
     model: dict = field(default_factory=dict)
+    latest_candle_prediction: dict | None = None
+    candle_note: str | None = None
+    candle_model: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -73,7 +80,8 @@ def server_now(tz: str) -> pd.Timestamp:
 
 class LiveFeed:
     def __init__(self, model: LiveModel | None, publish: Callable[[dict], None],
-                 engine: sqlalchemy.Engine | None = None, now_fn: Callable[[], pd.Timestamp] | None = None):
+                 engine: sqlalchemy.Engine | None = None, now_fn: Callable[[], pd.Timestamp] | None = None,
+                 candle_model: LiveCandleModel | None = None):
         s = get_settings()
         self.symbol, self.timeframe = s["market"]["symbol"], s["market"]["timeframe"]
         self.horizons = s["target"]["horizons"]
@@ -87,6 +95,11 @@ class LiveFeed:
         self.pred_table = predictions.predictions_table(self.symbol, self.timeframe)
         bronze.ensure_table(self.engine, self.bronze_table)
         predictions.ensure_table(self.engine, self.pred_table, self.horizons)
+        self.candle_model = candle_model
+        if candle_model is not None:
+            self.candle_target = target_spec(candle_model.target)
+            self.candle_table = candle_predictions.candle_table(self.symbol, self.timeframe, candle_model.target)
+            candle_predictions.ensure_table(self.engine, self.candle_table, candle_model.outputs, candle_model.quantiles)
         self.state = LiveState()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -151,13 +164,16 @@ class LiveFeed:
         self.state.last_closed = closed_dt.strftime("%Y-%m-%d %H:%M:%S")
         self.publish({"type": "closed", "candles": [candle_dict(r) for _, r in closed.tail(3).iterrows()]})
 
-        if predictions.resolve(self.engine, self.pred_table, bronze.read_bronze(self.engine, self.bronze_table),
-                               self.horizons):
+        history = bronze.read_bronze(self.engine, self.bronze_table)
+        if predictions.resolve(self.engine, self.pred_table, history, self.horizons):
             self.publish({"type": "predictions_updated"})
+        if self.candle_model is not None and candle_predictions.resolve(self.engine, self.candle_table, history,
+                                                                        self.candle_target):
+            self.publish({"type": "candle_predictions_updated"})
 
-        self.state.prediction_note = None
+        self.state.prediction_note = self.state.candle_note = None
         delay_h = (now - (closed_dt + pd.Timedelta(hours=1))).total_seconds() / 3600
-        if self.model is None:
+        if self.model is None and self.candle_model is None:
             self.state.prediction_note = "Modelo indisponível: sem previsão."
         elif delay_h > self.live["max_prediction_delay_hours"]:
             self.state.prediction_note = (f"Último candle fechado ({closed_dt:%d/%m %H:%M}) é antigo: "
@@ -167,17 +183,36 @@ class LiveFeed:
         self.publish({"type": "status", "status": self.state.to_dict()})
 
     def predict(self, closed_dt: pd.Timestamp) -> None:
-        length = self.model.sequence_length
+        length = max(m.sequence_length for m in (self.model, self.candle_model) if m is not None)
         rows = live_feature_rows(self.engine, self.bronze_table, closed_dt,
                                  self.live["features_lookback"] + length, length)
         if rows is None:
             self.state.prediction_note = f"Features incompletas para {closed_dt:%d/%m %H:%M}: sem previsão."
             return
-
-        probs = self.model.predict(rows)
-        bands = {n: self.model.band(n, p) for n, p in probs.items()}
         close = float(pd.read_sql(f"SELECT close FROM {self.bronze_table} WHERE datetime = :dt", self.engine,
                                   params={"dt": closed_dt.strftime("%Y-%m-%d %H:%M:%S")})["close"].iloc[0])
+        if self.model is not None:
+            self.predict_direction(rows, closed_dt, close)
+        if self.candle_model is not None:
+            self.predict_candle(rows.tail(1), closed_dt, close)
+
+    def predict_candle(self, rows: pd.DataFrame, closed_dt: pd.Timestamp, close: float) -> None:
+        m = self.candle_model
+        try:
+            values = m.predict(rows)
+        except Exception as e:
+            traceback.print_exc()
+            self.state.candle_note = f"Falha na previsão do formato do candle: {e}"
+            return
+        candle_predictions.insert_prediction(self.engine, self.candle_table, closed_dt, m.version, close, values,
+                                             m.quantiles)
+        self.state.latest_candle_prediction = candle_predictions.payload(
+            closed_dt.strftime("%Y-%m-%d %H:%M:%S"), m.version, close, values, m.quantiles, self.state.server_now)
+        self.publish({"type": "candle_prediction", "prediction": self.state.latest_candle_prediction})
+
+    def predict_direction(self, rows: pd.DataFrame, closed_dt: pd.Timestamp, close: float) -> None:
+        probs = self.model.predict(rows)
+        bands = {n: self.model.band(n, p) for n, p in probs.items()}
         predictions.insert_prediction(self.engine, self.pred_table, closed_dt, self.model.version, close, probs, bands)
         self.state.latest_prediction = {
             "candle_datetime": closed_dt.strftime("%Y-%m-%d %H:%M:%S"),

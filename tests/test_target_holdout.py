@@ -17,9 +17,9 @@ TARGET = TargetSpec("holdout_teste", "formato_candle", (1,), components=("maxima
 @pytest.fixture(scope="module")
 def setup():
     h1 = to_h1(synthetic_m30(weeks=40))
-    h1["datetime"] -= pd.Timedelta(weeks=30)                    # 2025-08 a 2026-06 (semanas inteiras)
+    h1["datetime"] -= pd.Timedelta(weeks=30)                    # 2025-08-04 a 2026-05-08 (semanas inteiras)
     s = copy.deepcopy(get_settings())
-    s["validation"].update(holdout_start="2026-04-01", holdout_end="2026-05-15")
+    s["validation"].update(holdout_start="2026-03-01", holdout_end="2026-04-15")   # há dados depois do fim
     data = load_training_data(h1, target=TARGET)
     return data, s, holdout_predictions(data, TARGET, s)
 
@@ -30,10 +30,12 @@ def test_only_holdout_months_and_nothing_after_the_end(setup):
     assert set(preds) == {MODEL, RAW, "quantil_constante__sem_peso"}
     for p in preds.values():
         assert p["datetime"].min() >= start and p["datetime"].max() < end
-        assert set(p["fold"]) == {"2026-04", "2026-05"}
-    assert sorted(shifts["mes"].unique()) == ["2026-04", "2026-05"]
+        assert set(p["fold"]) == {"2026-03", "2026-04"}
+    assert sorted(shifts["mes"].unique()) == ["2026-03", "2026-04"]
+    assert len(data[data["datetime"] >= end]) > 0                # o teste abaixo não é vazio
     later = data[data["datetime"] >= end].copy()
-    later["close"] *= 3                                          # dados depois do fim não podem influenciar
+    num = later.select_dtypes("number").columns
+    later[num] = later[num] * 3                                  # features e alvos depois do fim não podem influenciar
     again, _ = holdout_predictions(pd.concat([data[data["datetime"] < end], later]), TARGET, s)
     pd.testing.assert_frame_equal(preds[MODEL], again[MODEL])
 

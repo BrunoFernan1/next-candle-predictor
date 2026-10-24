@@ -191,6 +191,8 @@ def main() -> None:
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("promote")
     p.add_argument("version")
+    p.add_argument("--alvo", default=None,
+                   help="modelo de um alvo de [targets.<nome>] (registered_model_name); padrão: o de direção")
     c = sub.add_parser("cleanup")
     c.add_argument("--apply", action="store_true")
     args = parser.parse_args()
@@ -202,6 +204,10 @@ def main() -> None:
     name = cfg["registered_model_name"]
 
     if args.cmd == "promote":
+        if args.alvo:
+            name = settings.get("targets", {}).get(args.alvo, {}).get("registered_model_name")
+            if not name:
+                raise SystemExit(f"O alvo {args.alvo} não tem registered_model_name em [targets.{args.alvo}].")
         print(promote(client, name, args.version, cfg["champion_alias"], cfg["challenger_alias"]))
         return
     cleanup_report(client, settings, args.apply)

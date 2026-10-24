@@ -50,6 +50,7 @@ exclude_weekend_crossing = true
 #   seasonal_window_days = <dias>       (formato_candle: linha de base amplitude_hora, mesma hora em D dias)
 #   calibration_months = <meses>        (formato_candle: calibração conformal da faixa, ncp.training.calibration)
 #   recipe = "<modelo>__<peso>" e baseline_rivals = [...]   (opcionais; padrão: os de [lab])
+#   registered_model_name = "<nome>"   (modelo registrado no MLflow, depois de aprovado no holdout)
 # Os valores de cada experimento só entram aqui depois de aprovados pelo usuário.
 
 [targets.candle_n1]              # Experimento A (aprovado em 2026-10-24): formato do próximo candle
@@ -63,6 +64,7 @@ calibration_months = 6           # calibração conformal com os 6 meses anterio
 recipe = "lightgbm__sem_peso"    # RandomForest do scikit-learn não prevê quantis
 baseline_rivals = ["quantil_constante__sem_peso", "amplitude_anterior__sem_peso", "amplitude_media__sem_peso",
                    "amplitude_hora__sem_peso"]
+registered_model_name = "ger40_h1_candle"   # etapa 7a: scripts\registrar_alvo.bat --alvo candle_n1
 
 [storage]
 sqlite_path = "data/database/database.db"
@@ -128,6 +130,7 @@ chart_candles = 500            # candles carregados no gráfico ao abrir (~5 sem
 stale_tick_seconds = 120       # sem tick novo por esse tempo -> "sem negociação"
 max_prediction_delay_hours = 1 # candle fechado detectado depois disso não recebe previsão (sem retroativas)
 model_cache_dir = "data/live_model"
+candle_target = "candle_n1"    # formato do próximo candle no app (etapa 7a): champion de targets.<alvo>.registered_model_name
 
 [performance]
 # Guia Desempenho do app

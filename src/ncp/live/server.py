@@ -13,9 +13,9 @@ from fastapi.staticfiles import StaticFiles
 
 from ncp.config import PROJECT_ROOT, get_settings
 from ncp.data import bronze
-from ncp.live import performance, predictions, structure
+from ncp.live import candle_predictions, performance, predictions, structure
 from ncp.live.feed import LiveFeed, candle_dict
-from ncp.live.model_loader import LiveModel, load_champion, mlflow_available
+from ncp.live.model_loader import LiveCandleModel, LiveModel, load_candle_model, load_champion, mlflow_available
 
 WEB_DIR = PROJECT_ROOT / "app" / "web"
 
@@ -48,8 +48,16 @@ def model_info(model: LiveModel | None, error: str | None) -> dict:
             "trained_until": model.trained_until, "warnings": model.warnings}
 
 
+def candle_model_info(model: LiveCandleModel | None, error: str | None) -> dict:
+    if model is None:
+        return {"ok": False, "error": error}
+    return {"ok": True, "version": model.version, "source": model.source, "proven_edge": model.proven_edge,
+            "trained_until": model.trained_until, "target": model.target, "outputs": model.outputs,
+            "quantiles": model.quantiles, "warnings": model.warnings}
+
+
 def create_app(start_feed: bool = True, model: LiveModel | None = None,
-               engine: sqlalchemy.Engine | None = None) -> FastAPI:
+               engine: sqlalchemy.Engine | None = None, candle_model: LiveCandleModel | None = None) -> FastAPI:
     settings = get_settings()
     symbol, tf = settings["market"]["symbol"], settings["market"]["timeframe"]
     horizons = settings["target"]["horizons"]
@@ -68,8 +76,13 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
                 live_model = load_champion()
             except Exception as e:
                 error = str(e)
-        feed = LiveFeed(live_model, lambda m: loop.call_soon_threadsafe(hub.queue.put_nowait, m), engine=engine)
+        shape_model, shape_error = candle_model, None
+        if shape_model is None:
+            shape_model, shape_error = load_candle_model() if start_feed else (None, "Modelo do formato do candle não carregado.")
+        feed = LiveFeed(live_model, lambda m: loop.call_soon_threadsafe(hub.queue.put_nowait, m), engine=engine,
+                        candle_model=shape_model)
         feed.state.model = model_info(live_model, error)
+        feed.state.candle_model = candle_model_info(shape_model, shape_error)
         holder["feed"] = feed
         pump = asyncio.create_task(hub.pump())
         if start_feed:
@@ -117,6 +130,16 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
                               "outcome": _clean(r[f"outcome_{n}"]), "status": r[f"status_{n}"]} for n in horizons],
             })
         return {"predictions": rows}
+
+    @app.get("/api/candle_predictions")
+    def get_candle_predictions(limit: int = 300):
+        """Previsões ao vivo do formato do candle (máxima, mínima e amplitude) e os valores reais já resolvidos."""
+        feed = holder["feed"]
+        m = feed.candle_model
+        if m is None:
+            return {"predictions": [], "note": feed.state.candle_model.get("error")}
+        df = candle_predictions.read_predictions(engine, feed.candle_table, limit)
+        return {"predictions": candle_predictions.rows_payload(df, m.outputs, m.quantiles)}
 
     struct_cache: dict = {}
 
