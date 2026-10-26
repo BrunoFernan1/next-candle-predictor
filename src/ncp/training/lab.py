@@ -12,6 +12,9 @@ pinball (quantis).
 
 Funil: um grupo só segue (walk-forward completo -> holdout -> dados ao vivo) se vencer o controle
 com significância em todas as saídas do alvo; um alvo novo, se o controle vencer as linhas de base.
+Também é calculado o critério da média (aprovado em 2026-10-24 para o formato do candle): perda MÉDIA das
+saídas significativamente menor que a do controle, com correção de Holm entre os experimentos da rodada, e
+nenhuma saída significativamente pior (tag `vence_controle_media`).
 Testar muitas variantes nos mesmos folds aumenta a chance de uma "vencer" por sorte; as etapas
 seguintes existem para filtrar isso.
 
@@ -22,6 +25,9 @@ Uso: python -m ncp.training.lab --experimentos medias diario medias+diario
      python -m ncp.training.lab --alvo <nome> --folds todos --calibracao 6 12
          (alvos com quantis: controle calibrado com janelas de 6 e 12 meses — ncp.training.calibration;
           tudo fica restrito aos meses em que todas as janelas têm histórico)
+     python -m ncp.training.lab --alvo <nome> --folds todos --calibracao 6 --experimentos barras diario
+         (com grupos, UMA janela: controle e grupos são calibrados com ela e comparados calibrados, como o
+          modelo em produção; as linhas de base ingênuas ficam sem calibração)
 Cache das previsões em data/lab_cache/ (chave = dados + features + receita + folds + alvo; muda
 sozinha quando o código das features ou do alvo muda).
 """
@@ -40,8 +46,9 @@ from ncp.features.target import output_label, target_column, target_spec
 from ncp.training.calibration import rolling_calibration
 from ncp.training.dataset import load_training_data, model_features, purge_candles, split_holdout
 from ncp.training.retrain import parse_recipe
-from ncp.training.run_baselines import (check_mlflow, evaluate, fit_predict, log_tables, prediction_frame,
-                                        significance)
+from ncp.training.metrics import holm
+from ncp.training.run_baselines import (check_mlflow, evaluate, fit_predict, log_tables, mean_significance,
+                                        prediction_frame, significance)
 from ncp.training.splits import walk_forward_folds
 
 CACHE_DIR = PROJECT_ROOT / "data" / "lab_cache"
@@ -113,6 +120,12 @@ def run_recipe(recipe: str, data: pd.DataFrame, folds, feats, horizons,
     return out
 
 
+def significantly_worse(vs_control: pd.DataFrame, alpha: float) -> list[str]:
+    """Saídas em que o experimento ficou significativamente PIOR que o controle (diferença > 0 e p > 1 - alpha)."""
+    worse = vs_control[(vs_control["diff_media"] > 0) & (vs_control["p_valor"] > 1 - alpha)]
+    return [str(h) for h in worse["horizonte"]]
+
+
 def significance_table(preds: dict, name: str, rivals: list[str], settings, target=None) -> pd.DataFrame:
     sig = significance(preds, name, rivals, settings, target)
     return sig[["rival", "horizonte", "diff_media", "ic95_inf", "ic95_sup", "p_valor", "significativo"]]
@@ -127,7 +140,8 @@ def main() -> None:
     parser.add_argument("--folds", default=None,
                         help="quantos folds finais antes do holdout (padrão: lab.folds) ou 'todos' (walk-forward completo)")
     parser.add_argument("--calibracao", nargs="+", type=int, default=[],
-                        help="alvos com quantis: janelas (meses) da calibração conformal do controle, ex.: 6 12")
+                        help="alvos com quantis: janelas (meses) da calibração conformal do controle, ex.: 6 12 "
+                             "(com grupos, uma janela só, aplicada ao controle e aos grupos)")
     args = parser.parse_args()
 
     s = get_settings()
@@ -159,22 +173,31 @@ def main() -> None:
     for r in rivals:
         preds[r], _ = run_recipe(r, dev, folds, base_feats, outputs, target)
 
-    calibrated, shifts = {}, {}
+    calibrated, shifts, calibrate_all = {}, {}, None
     if args.calibracao:
-        if target.kind != "quantis" or any(experiments.values()):
-            raise SystemExit("--calibracao só vale para alvos com quantis, sem grupos de features.")
-        for k in args.calibracao:
-            calibrated[f"{CONTROL}_calibrado_{k}m"], shifts[f"{CONTROL}_calibrado_{k}m"] = \
-                rolling_calibration(preds[CONTROL], target, k, purge)
-        start = max(p["datetime"].min().to_period("M") for p in calibrated.values()).start_time
+        if target.kind != "quantis":
+            raise SystemExit("--calibracao só vale para alvos com quantis.")
+        if any(experiments.values()):
+            if len(args.calibracao) != 1:
+                raise SystemExit("Com grupos de features, --calibracao aceita UMA janela (controle e grupos calibrados com ela).")
+            calibrate_all = args.calibracao[0]
+            preds[CONTROL], shifts[CONTROL] = rolling_calibration(preds[CONTROL], target, calibrate_all, purge)
+            start = preds[CONTROL]["datetime"].min().to_period("M").start_time
+        else:
+            for k in args.calibracao:
+                calibrated[f"{CONTROL}_calibrado_{k}m"], shifts[f"{CONTROL}_calibrado_{k}m"] = \
+                    rolling_calibration(preds[CONTROL], target, k, purge)
+            start = max(p["datetime"].min().to_period("M") for p in calibrated.values()).start_time
         preds = {n: p[p["datetime"] >= start].reset_index(drop=True) for n, p in (preds | calibrated).items()}
-        print(f"Calibração conformal (janelas de {args.calibracao} meses): TODOS os modelos avaliados só de "
-              f"{start:%Y-%m} a {folds[-1].test_month} (meses com histórico para todas as janelas)")
+        which = (f"controle e grupos calibrados com {calibrate_all} meses" if calibrate_all
+                 else f"janelas de {args.calibracao} meses")
+        print(f"Calibração conformal ({which}): TODOS os modelos avaliados só de "
+              f"{start:%Y-%m} a {folds[-1].test_month} (meses com histórico para a calibração)")
     first_month = str(preds[CONTROL]["datetime"].min().to_period("M"))
 
     results = {name: evaluate(p, s, target)[0] for name, p in preds.items()}
     control_vs_rivals = significance_table(preds, CONTROL, rivals, s, target)
-    summary, sig_all = [], []
+    summary, sig_all, means, run_ids = [], [], [], {}
     for name, groups in list(experiments.items()) + [(n, []) for n in calibrated]:
         if name == CONTROL:
             feats, vs_control = base_feats, None
@@ -187,6 +210,8 @@ def main() -> None:
         else:
             feats = experiment_features(dev, groups)
             preds[name], importance[name] = run_recipe(recipe, dev, folds, feats, outputs, target)
+            if calibrate_all:
+                preds[name], shifts[name] = rolling_calibration(preds[name], target, calibrate_all, purge)
             metrics, cov, _ = evaluate(preds[name], s, target)
             results[name] = metrics
             vs_control = significance_table(preds, name, [CONTROL], s, target)
@@ -198,22 +223,25 @@ def main() -> None:
 
         run_name = f"lab_{name}" if target.cache_tag() == "" else f"lab_{target.name}_{name}"
         run_name += "_walk_forward_completo" if args.folds == "todos" else ""
-        with mlflow.start_run(run_name=f"{run_name}_{datetime.now():%Y%m%d-%H%M}"):
+        run_name += f"_calibrado_{calibrate_all}m" if calibrate_all else ""
+        vs_control_mean = mean_significance(preds, name, [CONTROL], s, target) if vs_control is not None else None
+        with mlflow.start_run(run_name=f"{run_name}_{datetime.now():%Y%m%d-%H%M}") as run:
+            run_ids[name] = run.info.run_id
             mlflow.set_tags({"stage": "laboratorio", "alvo": target.name, "grupos": "+".join(groups), "receita": recipe,
                              "vence_controle": str(beats_control), "vence_linhas_de_base": str(beats_rivals)})
             mlflow.log_params({"n_features": len(feats), "n_features_controle": len(base_feats),
                                "n_folds": len(folds), "primeiro_mes_teste": str(folds[0].test_month),
                                "ultimo_mes_teste": str(folds[-1].test_month), "purga": purge,
                                "saidas": str(outputs), "primeiro_mes_avaliado": first_month})
-            if name in calibrated:
-                mlflow.set_tag("calibracao", name.rsplit("_", 1)[1])
+            if name in calibrated or calibrate_all:
+                mlflow.set_tag("calibracao", f"{calibrate_all}m" if calibrate_all else name.rsplit("_", 1)[1])
             mlflow.log_metrics(metrics)
             for other in ([CONTROL] if name != CONTROL else []) + rivals:
                 mlflow.log_metrics({f"{other}.{k}": v for k, v in results[other].items()})
             tables = {"significancia_linhas_de_base.csv": vs_rivals, "importancia_features.csv": imp,
                       "importancia_grupos.csv": by_group, "cobertura.csv": cov}
             if vs_control is not None:
-                tables["significancia_controle.csv"] = vs_control
+                tables["significancia_controle.csv"] = pd.concat([vs_control, vs_control_mean[vs_control.columns]])
             if name in shifts:
                 tables["deslocamentos_calibracao.csv"] = shifts[name]
             log_tables({k: v for k, v in tables.items() if len(v)})
@@ -222,6 +250,9 @@ def main() -> None:
                         "vence_linhas_de_base": beats_rivals})
         if vs_control is not None:
             sig_all.append(vs_control.assign(experimento=name))
+            worse = significantly_worse(vs_control, s["report"]["significance_level"])
+            means.append(vs_control_mean.iloc[0][["diff_media", "ic95_inf", "ic95_sup", "p_valor"]].to_dict()
+                         | {"experimento": name, "saidas_piores": ",".join(worse)})
         print(f"\n--- {name}: importância por grupo (média dos modelos; soma 1) ---")
         print(by_group.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
         print(f"--- {name}: 15 features mais usadas ---")
@@ -248,6 +279,20 @@ def main() -> None:
         print("\n=== Experimento - controle (negativo = grupo ajudou; IC 95% por bootstrap de semanas) ===")
         print(pd.concat(sig_all)[["experimento", "horizonte", "diff_media", "ic95_inf", "ic95_sup", "p_valor",
                                   "significativo"]].to_string(index=False, float_format=lambda v: f"{v:.5f}"))
+    if means:
+        mt = pd.DataFrame(means)
+        mt["holm_rejeita"] = holm(mt["p_valor"], s["report"]["significance_level"])
+        mt["vence_controle_media"] = mt["holm_rejeita"] & (mt["diff_media"] < 0) & (mt["saidas_piores"] == "")
+        client = mlflow.MlflowClient()
+        for row in mt.itertuples():
+            client.set_tag(run_ids[row.experimento], "vence_controle_media", str(bool(row.vence_controle_media)))
+        print(f"\n=== Experimento - controle: perda MÉDIA das saídas (Holm entre {len(mt)} experimentos; "
+              "aprova = Holm rejeita, diferença < 0 e nenhuma saída significativamente pior) ===")
+        print(mt[["experimento", "diff_media", "ic95_inf", "ic95_sup", "p_valor", "holm_rejeita", "saidas_piores",
+                  "vence_controle_media"]].to_string(index=False, float_format=lambda v: f"{v:.5f}"))
+        summary = [d | {"vence_controle_media": bool(mt.loc[mt["experimento"] == d["experimento"],
+                                                            "vence_controle_media"].iloc[0])}
+                   if d["experimento"] in set(mt["experimento"]) else d for d in summary]
     print("\n=== Resumo ===")
     print(pd.DataFrame(summary).to_string(index=False))
 

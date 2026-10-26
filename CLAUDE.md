@@ -113,11 +113,16 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   `horizon` das previsões e o sufixo das métricas (`n4`, `fim_dia`, `maxima_n1`). Sem `--alvo`, tudo
   continua igual ao alvo do champion (mesmas chaves de cache e métricas). `--folds todos` = walk-forward
   completo; `--calibracao 6 12` testa a calibração conformal (`ncp.training.calibration`: deslocamento por
-  quantil, em larguras da faixa, estimado nas previsões fora da amostra dos K meses anteriores).
+  quantil, em larguras da faixa, estimado nas previsões fora da amostra dos K meses anteriores). Com grupos
+  (`--calibracao 6 --experimentos barras diario`), UMA janela: controle e grupos calibrados com ela e comparados
+  calibrados, como o modelo em produção (linhas de base ingênuas sem calibração).
   Linha de base sazonal `amplitude_hora` (mesma hora nos `seasonal_window_days` dias anteriores).
 - Holdout de alvos (MLflow rodando): `scripts\holdout_alvo.bat --alvo <nome>` (`ncp.training.target_holdout`;
   UMA vez por alvo, `--force` para repetir): walk-forward mensal dentro do holdout (`holdout_start` até
   `holdout_end` = 2026-10-16), calibração com `calibration_months` do alvo; não registra modelo.
+  Grupos de features: `holdout_alvo.bat --alvo candle_n123 --grupos barras` compara o modelo com base + grupos ao
+  CONTROLE (base), os dois calibrados, pelo critério da média; UMA vez por alvo e grupos; run com
+  `stage = holdout_grupos` (o registro continua lendo só o `stage = holdout` do alvo).
 - Experimento A (`candle_n1`: máxima/mínima/amplitude do candle t+1, quantis 0,1/0,5/0,9, LightGBM, K=6):
   venceu as 4 linhas de base com significância no laboratório (24 folds), no walk-forward completo
   (63 folds, todos os anos) e no HOLDOUT (2026-10-24, run `holdout_candle_n1_20261024-1339`). É o primeiro
@@ -135,6 +140,20 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   registrada como v2 de `ger40_h1_candle` via `registrar_alvo.bat --alvo candle_n123 --aprovacao-parcial`: tags
   `saidas_aprovadas_holdout`/`saidas_nao_aprovadas`/`aprovacao_parcial`; o app só mostra as aprovadas. Sem a
   opção, o registro continua exigindo todas as saídas aprovadas.
+- Laboratório de features do `candle_n123` (2026-10-24, 13 rodadas, 24 folds, sem calibração): critério da média
+  (`vence_controle_media`: perda MÉDIA das 9 saídas melhor que o controle com Holm entre as rodadas da mesma execução e
+  nenhuma saída significativamente pior) aprovou `barras` (pinball média −1,7%; venceu também as 9 saídas uma a uma;
+  amplitude −4,6 a −5,3%), `diario` (−1,0%) e todos os grupos juntos (−1,1%, sem ganho em máx/mín de t+2/t+3). As médias,
+  swings, micro_canais, pullbacks e os 6 grupos de outros ativos NÃO passaram.
+  Walk-forward completo (2026-10-25, 63 folds, calibrado K=6, avaliado 2021-07..2026-03): controle 0,04967; `barras`
+  0,04888 (9/9 saídas melhores), `barras+diario` 0,04893, `diario` 0,04914 (máx t+3 sem significância); os três passaram
+  com Holm. Regra fixada antes (menor pinball; combinação só se for significativamente melhor que o grupo sozinho) →
+  `barras` (melhor que o controle em todos os anos). HOLDOUT `barras` x controle (2026-10-26, UMA vez, run
+  `holdout_candle_n123_barras_20261026-0848`, `stage = holdout_grupos`): APROVADO — pinball média 0,04842 x 0,04933
+  (−1,8%, p = 0), as 9 saídas melhores com significância, todos os 7 meses melhores, e vence as 4 linhas de base nas 9
+  saídas (inclusive amplitude de t+3 x sazonal, que a v2 não venceu); cobertura da faixa de 80% = 80,6%. Ainda NÃO
+  integrado: registro com grupos, `live_feature_rows` com `barras` e retreino com as features da receita aguardam plano
+  e OK do usuário.
 - Sequência no app: o alvo vem do modelo carregado (v1 = 1 candle, v2 = 3 candles; trocar = promover). Gráfico
   com até 3 faixas (t+1..t+3) nas posições dos candles, rótulos máx/mín no eixo só de t+1, "Faixas anteriores"
   só de t+1; card "Próximos candles" (tabela por candle); leitura sob o cursor com as faixas previstas 1, 2 e 3

@@ -114,6 +114,17 @@ def coverage_by_thresholds(y, p, close, future_close, cost_points, thresholds: d
     return pd.DataFrame(rows)
 
 
+def holm(p_values, alpha: float) -> list[bool]:
+    """Correção de Holm (vários testes ao mesmo tempo): quais hipóteses são rejeitadas no nível `alpha`."""
+    p = np.asarray(p_values, dtype=float)
+    reject = [False] * len(p)
+    for rank, i in enumerate(np.argsort(p)):
+        if p[i] > alpha / (len(p) - rank):
+            break
+        reject[i] = True
+    return reject
+
+
 def block_bootstrap_diff(loss_a, loss_b, blocks, resamples: int, seed: int = 0) -> dict:
     """Diferença média de log-loss (A - B) com reamostragem de blocos (semanas).
 

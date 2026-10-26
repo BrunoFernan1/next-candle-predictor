@@ -187,6 +187,28 @@ def significance(preds: dict[str, pd.DataFrame], winner: str, rivals: list[str],
     return pd.DataFrame(rows)
 
 
+def mean_loss(frame: pd.DataFrame, target) -> pd.Series:
+    """Perda média das saídas do alvo por candle de referência (média das saídas que existem nesse candle)."""
+    parts = [pd.Series(frame_loss(g, target), index=g["datetime"].to_numpy(), name=str(key))
+             for key, g in ((k, frame[frame["horizon"] == k]) for k in target.outputs)]
+    return pd.concat(parts, axis=1).mean(axis=1)
+
+
+def mean_significance(preds: dict[str, pd.DataFrame], winner: str, rivals: list[str], settings, target) -> pd.DataFrame:
+    """Bootstrap por semanas da perda MÉDIA das saídas: perda(vencedor) - perda(rival) (horizonte = "media")."""
+    rows = []
+    a = mean_loss(preds[winner], target)
+    for rival in rivals:
+        b = mean_loss(preds[rival], target)
+        idx = a.index.intersection(b.index)
+        res = block_bootstrap_diff(a.loc[idx].to_numpy(), b.loc[idx].to_numpy(), week_block(pd.Series(idx)),
+                                   settings["report"]["bootstrap_resamples"])
+        res.update(vencedor=winner, rival=rival, horizonte="media",
+                   significativo=res["p_valor"] < settings["report"]["significance_level"] and res["diff_media"] < 0)
+        rows.append(res)
+    return pd.DataFrame(rows)
+
+
 # ---------------------------------------------------------------- walk-forward
 def run_walk_forward() -> None:
     settings = get_settings()
