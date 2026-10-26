@@ -126,9 +126,10 @@ def candle_reference(client: MlflowClient, mv) -> dict:
     def of(p: str) -> dict:
         if p:
             return {k[len(p) + 1:]: val for k, val in metrics.items() if k.startswith(p + ".")}
-        # sem prefixo: as do próprio modelo (as dos rivais começam com "<receita>." ou "modelo_sem_calibracao.")
+        # sem prefixo: as do próprio modelo (as dos rivais começam com "<receita>." ou "modelo_sem_calibracao."; no
+        # holdout de grupos, também "controle.")
         return {k: val for k, val in metrics.items()
-                if "__" not in k.split(".")[0] and not k.startswith("modelo_sem_calibracao.")}
+                if "__" not in k.split(".")[0] and not k.startswith(("modelo_sem_calibracao.", "controle."))}
 
     return {"origem": origin, "run_id": run.info.run_id, "experiment_id": run.info.experiment_id,
             "metricas": of(prefix), "linha_de_base": s["performance"]["candle_baseline"],

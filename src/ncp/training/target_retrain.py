@@ -7,7 +7,8 @@ calibração tem histórico; as linhas de base, nesses mesmos meses. Depois trei
 calibração com as previsões fora da amostra dos últimos `calibration_months` meses do mini walk-forward e
 registra `challenger` de targets.<alvo>.registered_model_name. Promoção manual (promote_model.bat --alvo).
 O alvo vem da tag `alvo` do champion (o mesmo modelo registrado pode ter versões de alvos diferentes, ex.:
-candle_n1 e candle_n123); a aprovação por saída do holdout é herdada.
+candle_n1 e candle_n123); a aprovação por saída do holdout é herdada. Os grupos de features também vêm do champion
+(tag `grupos`, ex.: barras): o treino usa base + grupos e o challenger fica com a mesma tag.
 """
 import mlflow
 import pandas as pd
@@ -15,6 +16,7 @@ from mlflow import MlflowClient
 from mlflow.models import infer_signature
 
 from ncp.config import get_settings
+from ncp.features.build import groups_of
 from ncp.features.target import target_column, target_spec
 from ncp.training.calibration import conformal_shifts, rolling_calibration
 from ncp.training.dataset import load_training_data, model_features, purge_candles
@@ -28,7 +30,15 @@ from ncp.training.target_holdout import monthly_predictions
 MODEL = "modelo"
 
 
-INHERITED_TAGS = ("saidas_aprovadas_holdout", "saidas_nao_aprovadas", "aprovacao_parcial", "holdout_run_id")
+INHERITED_TAGS = ("saidas_aprovadas_holdout", "saidas_nao_aprovadas", "aprovacao_parcial", "holdout_run_id",
+                  "vence_controle_media")
+GROUPS_TAG = "grupos"
+
+
+def champion_groups(mv) -> list[str]:
+    """Grupos de features da versão (tag `grupos`, ex.: "barras" ou "barras+diario"; sem a tag = só o conjunto base)."""
+    tag = mv.tags.get(GROUPS_TAG)
+    return tag.split("+") if tag else []
 
 
 def candle_champions(client: MlflowClient) -> list[tuple]:
@@ -56,6 +66,9 @@ def retrain_candle(client: MlflowClient, target_name: str, name: str, champion, 
     _, (model_name, scheme) = parse_recipe(recipe)
     purge, months = purge_candles(target), target.calibration_months or 0
     feats = model_features(data)
+    groups = groups_of(feats)
+    if set(groups) != set(champion_groups(champion)):
+        raise ValueError(f"Os dados têm os grupos {groups}, mas o champion usa {champion_groups(champion)}.")
 
     month = last_complete_month(now)
     evaluated = data[data["datetime"] < (month + 1).start_time]   # só meses completos
@@ -67,7 +80,8 @@ def retrain_candle(client: MlflowClient, target_name: str, name: str, champion, 
     preds = {MODEL: model_preds}
     for r in rivals:
         preds[r] = monthly_predictions(r, evaluated, [f for f in folds if f.test_month >= first], feats, target)
-    print(f"Formato do candle ({target.name}), receita {recipe} | mini walk-forward: {len(folds)} folds "
+    print(f"Formato do candle ({target.name}), receita {recipe}, features base{''.join(' + ' + g for g in groups)} | "
+          f"mini walk-forward: {len(folds)} folds "
           f"({folds[0].test_month} -> {folds[-1].test_month}); calibrado avaliado de {first} | rivais: {rivals}")
     sig = significance(preds, MODEL, rivals, s, target)
     passed = bool(sig["significativo"].all()) if len(sig) else False
@@ -93,7 +107,8 @@ def retrain_candle(client: MlflowClient, target_name: str, name: str, champion, 
 
     with mlflow.start_run(run_name=f"retreino_{now:%Y%m}_{target.name}") as run:
         mlflow.set_tags({"stage": "retreino", "alvo": target.name, "receita": recipe,
-                         "champion_anterior": str(champion.version), RETRAIN_EDGE_TAG: str(passed)})
+                         "champion_anterior": str(champion.version), RETRAIN_EDGE_TAG: str(passed)}
+                        | ({GROUPS_TAG: "+".join(groups)} if groups else {}))
         mlflow.log_params({"n_folds": len(folds), "primeiro_mes_teste": str(folds[0].test_month),
                            "ultimo_mes_teste": str(folds[-1].test_month), "primeiro_mes_calibrado": str(first),
                            "calibracao_meses": months, "calibracao_periodo": period})
@@ -117,6 +132,8 @@ def retrain_candle(client: MlflowClient, target_name: str, name: str, champion, 
             "retreino_saidas_aprovadas": ",".join(o for o in target.outputs
                                                   if bool(sig[sig["horizonte"] == o]["significativo"].all())),
         } | {k: champion.tags[k] for k in INHERITED_TAGS if k in champion.tags}
+        if groups:
+            tags[GROUPS_TAG] = "+".join(groups)
         for k, v in tags.items():
             client.set_model_version_tag(name, version, k, v)
 
@@ -125,5 +142,5 @@ def retrain_candle(client: MlflowClient, target_name: str, name: str, champion, 
             "calibration": period, "target": target}
 
 
-def load_data(target_name: str) -> pd.DataFrame:
-    return load_training_data(target=target_spec(target_name))
+def load_data(target_name: str, groups=()) -> pd.DataFrame:
+    return load_training_data(groups=list(groups), target=target_spec(target_name))

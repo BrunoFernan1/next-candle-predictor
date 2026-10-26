@@ -187,8 +187,9 @@ def main() -> None:
             if target is None:
                 report_direction(retrain(client, champion, load_training_data(), now, s["retrain"]["folds"]), s)
             else:
-                report_candle(target_retrain.retrain_candle(client, target, model_name, champion,
-                                                            target_retrain.load_data(target), now, s["retrain"]["folds"]))
+                data = target_retrain.load_data(target, target_retrain.champion_groups(champion))
+                report_candle(target_retrain.retrain_candle(client, target, model_name, champion, data, now,
+                                                            s["retrain"]["folds"]))
         except Exception:
             traceback.print_exc()
             print(f"ERRO no retreino de {label}: nada foi registrado para ele; os outros modelos seguem.")

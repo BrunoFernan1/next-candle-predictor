@@ -91,8 +91,11 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   `commodities`, `asia`, `cripto`; colunas `xa_<grupo>_<símbolo>_*`; bronzes H1 desses 11 ativos
   carregadas pelo `update_data.bat`; candle do ativo ausente = feature vazia). Colunas de grupo podem ficar
   vazias (ex.: SMA200 do W1 antes de 2020-12-07); `complete` olha só o conjunto base. O app ao vivo
-  ainda NÃO calcula grupos: quando um grupo for promovido, ajustar `live_feature_rows` (histórico
-  longo: SMA200 do W1 = 200 semanas) e o retreino (features da receita).
+  calcula os grupos do modelo do formato do candle (`groups_of` das colunas do modelo) que usam só a bronze H1
+  (`barras`, `diario`, `swings`, `micro_canais`, `pullbacks`); `medias` e outros ativos ainda NÃO (aviso e sem previsão
+  do formato; exigiriam M30/outras bronzes e histórico longo: SMA200 do W1 = 200 semanas). `live.features_lookback`
+  = 500 desde 2026-10-26 (`bar_ema_gap_bars` é uma contagem sem limite sobre a EMA20: com 60 candles, 149 de 2.899
+  ficavam diferentes do treino; com 120 ou mais, nenhum).
 - Laboratório de features (MLflow rodando): `scripts\lab.bat --experimentos medias diario medias+diario`
   → receita `lab.recipe` com controle (conjunto base) x controle + grupos, nos `lab.folds` (=24)
   últimos folds ANTES do holdout, + linhas de base ingênuas; experimento MLflow `ger40_h1_laboratorio`;
@@ -151,10 +154,12 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   `barras` (melhor que o controle em todos os anos). HOLDOUT `barras` x controle (2026-10-26, UMA vez, run
   `holdout_candle_n123_barras_20261026-0848`, `stage = holdout_grupos`): APROVADO — pinball média 0,04842 x 0,04933
   (−1,8%, p = 0), as 9 saídas melhores com significância, todos os 7 meses melhores, e vence as 4 linhas de base nas 9
-  saídas (inclusive amplitude de t+3 x sazonal, que a v2 não venceu); cobertura da faixa de 80% = 80,6%. Ainda NÃO
-  integrado: registro com grupos, `live_feature_rows` com `barras` e retreino com as features da receita aguardam plano
-  e OK do usuário.
-- Sequência no app: o alvo vem do modelo carregado (v1 = 1 candle, v2 = 3 candles; trocar = promover). Gráfico
+  saídas (inclusive amplitude de t+3 x sazonal, que a v2 não venceu); cobertura da faixa de 80% = 80,6%. Integrado
+  (2026-10-26, OK do usuário): `ger40_h1_candle` v3 = `candle_n123` + `barras` (60 features), registrada sem aprovação
+  parcial (9/9 saídas no app), treinada até 2026-10-16 20:00, calibração 2026-05 a 2026-10, PROMOVIDA a champion
+  (v2 -> ex_champion). Features e previsões ao vivo x treino nos 100 candles depois do treino: diferença zero.
+- Sequência no app: o alvo vem do modelo carregado (v1 = 1 candle, v2 e v3 = 3 candles, v3 com `barras`; trocar =
+  promover). Gráfico
   com até 3 faixas (t+1..t+3) nas posições dos candles, rótulos máx/mín no eixo só de t+1, "Faixas anteriores"
   só de t+1; card "Próximos candles" (tabela por candle); leitura sob o cursor com as faixas previstas 1, 2 e 3
   candles antes. Saídas que cairiam na semana seguinte ficam ocultas (`valido`; hora do último candle de sexta
@@ -166,7 +171,9 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   `targets.<alvo>.registered_model_name` (`ger40_h1_candle`, pyfunc `CandleShapeModel`: colunas
   `<saída>_q<q>` em % do fechamento) com alias `challenger`. Promoção manual:
   `scripts\promote_model.bat <versão> --alvo candle_n1`. v1 registrada em 2026-10-24 (treinada até
-  2026-10-16 20:00; features ao vivo x treino conferidas: diferença zero).
+  2026-10-16 20:00; features ao vivo x treino conferidas: diferença zero). Com grupos de features:
+  `registrar_alvo.bat --alvo candle_n123 --grupos barras` exige o holdout `stage = holdout_grupos` desses grupos com
+  `vence_controle_media=True` (aprovação por saída = linhas de base do mesmo holdout) e grava a tag `grupos`.
 - App e formato do candle (7a): carrega o champion de `ger40_h1_candle` (`live.candle_model`; cópia local
   em `data/live_model/ger40_h1_candle/`) e, a cada candle fechado, prevê com a MESMA linha de features da
   direção; log em `predictions_ger40_h1_candle_n1` (uma por candle/versão; `real_*` resolvido pelo mesmo
@@ -230,7 +237,8 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   (`ncp.training.target_retrain`): mini walk-forward com o modelo CALIBRADO x as 4 linhas de base do alvo (nos
   meses em que a calibração tem histórico), treino com todos os dados, calibração recalculada com os últimos
   `calibration_months` meses do mini walk-forward, `challenger` de `ger40_h1_candle` (tags `referencia_*` com
-  prefixo `modelo`). Cada modelo tem a sua regra de mês novo; erro em um não impede o outro.
+  prefixo `modelo`). Cada modelo tem a sua regra de mês novo; erro em um não impede o outro. Os grupos de features
+  vêm da tag `grupos` do champion (treino com base + grupos; o challenger herda a tag e `vence_controle_media`).
 - Guia Desempenho do formato do candle (7c): seletor "Direção | Formato do candle" (`app/web/shape_perf.js`,
   `GET /api/shape_performance`, `ncp.live.shape_performance`): mesmas fontes (reconstruído/registrado) e skew;
   pinball modelo x `performance.candle_baseline` (sazonal, treinada até `treinado_ate`), diferença com bootstrap

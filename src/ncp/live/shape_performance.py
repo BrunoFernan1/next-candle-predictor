@@ -14,6 +14,7 @@ import pandas as pd
 
 from ncp.config import get_settings
 from ncp.data import bronze
+from ncp.features.build import groups_of
 from ncp.features.target import output_label, target_column, target_spec
 from ncp.live import candle_predictions
 from ncp.live.model_loader import LiveCandleModel
@@ -127,7 +128,8 @@ def compute(model: LiveCandleModel, engine=None, data: pd.DataFrame | None = Non
     candle_predictions.ensure_table(engine, table, model.outputs, model.quantiles)
     if data is None:
         data = load_training_data(bronze.read_bronze(engine, bronze.bronze_table(s["market"]["symbol"],
-                                                                                 s["market"]["timeframe"])), target=target)
+                                                                                 s["market"]["timeframe"])),
+                                  groups=groups_of(model.feature_columns), target=target)
     data = data.assign(_pos=np.arange(len(data)))
     cutoff = pd.Timestamp(model.trained_until)
     feats = model_features(data)
