@@ -150,7 +150,9 @@ significance_level = 0.05
 [live]
 poll_seconds = 5
 port = 8000                    # app em http://localhost:8000 (só nesta máquina)
-features_lookback = 60         # candles passados usados nas features ao vivo (validado na Fase 2)
+features_lookback = 500        # candles passados usados nas features ao vivo (60 bastam para o conjunto base, Fase 2;
+                               # grupo barras, medido em 2026-10-26 em 2.899 candles: com 60, 149 tinham bar_ema_gap_bars
+                               # diferente do treino; com 120 ou mais, nenhum; maior sequência desde 2019 = 81 barras)
 chart_candles = 500            # candles carregados no gráfico ao abrir (~5 semanas de H1)
 stale_tick_seconds = 120       # sem tick novo por esse tempo -> "sem negociação"
 max_prediction_delay_hours = 1 # candle fechado detectado depois disso não recebe previsão (sem retroativas)

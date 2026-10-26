@@ -9,6 +9,11 @@ os dados até validation.holdout_end (os candles depois disso ficam fora da amos
 vivo) e fixa a calibração conformal com as previsões fora da amostra (walk-forward mensal, como no holdout)
 dos `calibration_months` meses que terminam no fim do treino. Registra `registered_model_name` do alvo com
 o alias challenger; a promoção é manual (scripts\\promote_model.bat <versão> --alvo <nome>).
+
+Com --grupos (ex.: --grupos barras; aprovado em 2026-10-26) o modelo usa o conjunto base + os grupos, e o registro
+exige o holdout desses grupos x controle (target_holdout --grupos, stage = holdout_grupos) com
+vence_controle_media=True; a aprovação por saída vem das linhas de base desse mesmo holdout. A versão ganha a tag
+`grupos`; o app e o retreino calculam os grupos a partir das features do modelo e dessa tag.
 """
 import argparse
 from datetime import datetime
@@ -19,9 +24,11 @@ from mlflow import MlflowClient
 from mlflow.models import infer_signature
 
 from ncp.config import get_settings
+from ncp.features.build import groups_of
 from ncp.features.target import TargetSpec, target_column, target_spec
 from ncp.training.calibration import conformal_shifts
 from ncp.training.dataset import load_training_data, model_features, purge_candles
+from ncp.training.lab import experiment_groups
 from ncp.training.pyfunc_model import CandleShapeModel
 from ncp.training.retrain import parse_recipe
 from ncp.training.run_baselines import check_mlflow, fit_model, log_tables
@@ -60,11 +67,13 @@ def build_candle_model(data: pd.DataFrame, target: TargetSpec, settings) -> tupl
     return CandleShapeModel(fitted, feats, target.quantiles, shifts, target.name), info
 
 
-def approved_holdout(client: MlflowClient, experiment: str, target: str):
-    """Run do holdout mais recente do alvo (ou None)."""
+def approved_holdout(client: MlflowClient, experiment: str, target: str, groups: str = ""):
+    """Run do holdout mais recente do alvo (ou None); com `groups` (ex.: "barras"), a do holdout desses grupos x
+    controle."""
     exp = client.get_experiment_by_name(experiment)
-    runs = client.search_runs([exp.experiment_id], f"tags.stage = 'holdout' and tags.alvo = '{target}'",
-                              order_by=["attributes.start_time DESC"], max_results=1)
+    query = (f"tags.stage = 'holdout_grupos' and tags.alvo = '{target}' and tags.grupos = '{groups}'" if groups
+             else f"tags.stage = 'holdout' and tags.alvo = '{target}'")
+    runs = client.search_runs([exp.experiment_id], query, order_by=["attributes.start_time DESC"], max_results=1)
     return runs[0] if runs else None
 
 
@@ -79,13 +88,20 @@ def outputs_approved(significance: pd.DataFrame, outputs) -> tuple[list[str], li
 
 
 def register(client: MlflowClient, target: TargetSpec, name: str, data: pd.DataFrame, settings,
-             partial: bool = False) -> dict:
+             partial: bool = False, groups: str = "") -> dict:
     """Confere o holdout, treina e registra `name` como challenger. `partial`: aceita aprovação parcial (OK do
-    usuário), gravando as saídas aprovadas e as não aprovadas. `data` = load_training_data(target=...)."""
-    holdout = approved_holdout(client, settings["lab"]["experiment_name"], target.name)
+    usuário), gravando as saídas aprovadas e as não aprovadas. `groups` (ex.: "barras"): modelo com base + grupos,
+    aprovado no holdout x controle. `data` = load_training_data(groups=..., target=...)."""
+    wanted = experiment_groups(groups) if groups else []
+    if set(groups_of(model_features(data))) != set(wanted):
+        raise SystemExit(f"Os dados têm os grupos {groups_of(model_features(data))}, mas o registro pede {wanted}.")
+    question = f"{target.name} com {groups}" if groups else target.name
+    holdout = approved_holdout(client, settings["lab"]["experiment_name"], target.name, groups)
     if holdout is None:
-        raise SystemExit(f"O alvo {target.name} não tem holdout (scripts\\holdout_alvo.bat --alvo {target.name}); "
-                         "nada foi registrado.")
+        how = f"holdout_alvo.bat --alvo {target.name}" + (f" --grupos {groups}" if groups else "")
+        raise SystemExit(f"O alvo {question} não tem holdout (scripts\\{how}); nada foi registrado.")
+    if groups and holdout.data.tags.get("vence_controle_media") != "True":
+        raise SystemExit(f"No holdout, {question} não venceu o controle (vence_controle_media); nada foi registrado.")
     passed_all = holdout.data.tags.get("vence_todas_linhas_de_base") == "True"
     sig = pd.read_csv(mlflow.artifacts.download_artifacts(run_id=holdout.info.run_id, artifact_path="significancia.csv",
                                                           tracking_uri=mlflow.get_tracking_uri()))
@@ -96,7 +112,7 @@ def register(client: MlflowClient, target: TargetSpec, name: str, data: pd.DataF
     if not approved:
         raise SystemExit(f"Nenhuma saída do alvo {target.name} foi aprovada no holdout; nada foi registrado.")
 
-    print(f"Registrando {name} (alvo {target.name}) | holdout: run {holdout.info.run_id}")
+    print(f"Registrando {name} (alvo {question}) | holdout: run {holdout.info.run_id}")
     model, info = build_candle_model(data, target, settings)
     example = info["exemplo"]
     shifts = pd.DataFrame([{"saida": o, **{f"c_q{q:g}": c for q, c in zip(target.quantiles, v)}}
@@ -104,7 +120,7 @@ def register(client: MlflowClient, target: TargetSpec, name: str, data: pd.DataF
 
     with mlflow.start_run(run_name=f"registro_{target.name}_{datetime.now():%Y%m%d-%H%M}") as run:
         mlflow.set_tags({"stage": "registro", "alvo": target.name, "receita": info["receita"],
-                         "holdout_run_id": holdout.info.run_id})
+                         "holdout_run_id": holdout.info.run_id} | ({"grupos": groups} if groups else {}))
         mlflow.log_params({"treinado_ate": info["treinado_ate"], "calibracao_meses": info["calibracao_meses"],
                            "calibracao_periodo": info["calibracao_periodo"], "quantis": str(target.quantiles),
                            "saidas": str(target.outputs)})
@@ -122,6 +138,8 @@ def register(client: MlflowClient, target: TargetSpec, name: str, data: pd.DataF
             "saidas": str(target.outputs)}
     if not passed_all:
         tags[PARTIAL_TAG] = f"aprovada pelo usuário; registrada em {datetime.now():%Y-%m-%d %H:%M}"
+    if groups:
+        tags |= {"grupos": groups, "vence_controle_media": "True"}
     for k, v in tags.items():
         client.set_model_version_tag(name, version, k, v)
     return {"version": version, "run_id": run.info.run_id, "approved": approved, "not_approved": not_approved,
@@ -133,6 +151,8 @@ def main() -> None:
     parser.add_argument("--alvo", required=True, help="alvo de [targets.<nome>]")
     parser.add_argument("--aprovacao-parcial", action="store_true",
                         help="registra mesmo sem todas as saídas aprovadas no holdout (grava quais foram aprovadas)")
+    parser.add_argument("--grupos", default="",
+                        help="grupos de features aprovados no holdout x controle (holdout_alvo.bat --grupos), ex.: barras")
     args = parser.parse_args()
 
     s = get_settings()
@@ -144,7 +164,9 @@ def main() -> None:
     if not name:
         raise SystemExit(f"Defina registered_model_name em [targets.{target.name}].")
     check_mlflow(s["lab"]["experiment_name"])
-    out = register(MlflowClient(), target, name, load_training_data(target=target), s, args.aprovacao_parcial)
+    groups = experiment_groups(args.grupos) if args.grupos else []
+    out = register(MlflowClient(), target, name, load_training_data(groups=groups, target=target), s,
+                   args.aprovacao_parcial, args.grupos)
 
     pd.set_option("display.width", 200)
     info = out["info"]

@@ -8,6 +8,7 @@ from sklearn.linear_model import LogisticRegression
 
 from ncp.config import get_settings
 from ncp.data import bronze
+from ncp.features.build import groups_of
 from ncp.features.target import TargetSpec, target_spec
 from ncp.live import candle_predictions, shape_performance
 from ncp.live.model_loader import LiveCandleModel
@@ -101,6 +102,19 @@ def test_one_week_has_no_interval_and_no_verdict(engine, data):
     assert not d["diferenca"]["significativo_melhor"] and not d["diferenca"]["significativo_pior"]
 
 
+class ShapeRuleWithBars(ShapeRule):
+    def predict(self, X):
+        assert X["bar_size_rel"].notna().all()
+        return super().predict(X)
+
+
+def test_reconstruction_loads_the_feature_groups_of_the_model(engine, data):
+    m = rule_model()
+    m.pyfunc, m.feature_columns = ShapeRuleWithBars(), ["candle_size_pct", "bar_size_rel"]
+    r = shape_performance.compute(m, engine)            # sem `data`: lê a bronze e calcula os grupos do modelo
+    assert r["previsoes"]["reconstruido"] == len(data[data["datetime"] > CUTOFF])
+
+
 def test_shape_performance_endpoint(engine, data):
     with TestClient(create_app(start_feed=False, model=fake_model(), engine=engine)) as client:
         assert client.get("/api/shape_performance").json()["ok"] is False
@@ -133,7 +147,8 @@ def test_candle_reference_from_holdout_run(tracking):  # noqa: F811
     mv = register_candle_champion(tracking, {"calibracao_meses": "6"},
                                   {"pinball_maxima_n1": 0.031, "abaixo_q0.1_maxima_n1": 0.1,
                                    "amplitude_hora__sem_peso.pinball_maxima_n1": 0.032,
-                                   "modelo_sem_calibracao.pinball_maxima_n1": 0.0309})
+                                   "modelo_sem_calibracao.pinball_maxima_n1": 0.0309,
+                                   "controle.pinball_maxima_n1": 0.0315})        # holdout de grupos x controle
     ref = candle_reference(tracking, mv)
     assert ref["metricas"] == {"pinball_maxima_n1": 0.031, "abaixo_q0.1_maxima_n1": 0.1}
     assert ref["metricas_linha_de_base"] == {"pinball_maxima_n1": 0.032} and ref["origem"].startswith("holdout")
@@ -159,3 +174,21 @@ def test_retrain_candle_registers_calibrated_challenger(tracking, monkeypatch): 
     rows = data[model_features(data)].tail(5)
     pred = py.predict(rows.astype({c.name: c.type.to_numpy() for c in py.metadata.get_input_schema().inputs}))
     assert list(pred.columns) == [shape_column(o, q) for o in SMALL.outputs for q in SMALL.quantiles]
+
+
+def test_retrain_candle_keeps_the_feature_groups_of_the_champion(tracking, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(target_retrain, "target_spec", lambda name: SMALL)
+    champion = register_candle_champion(tracking, {"receita": "lightgbm__sem_peso", "vence_todas_linhas_de_base": "True",
+                                                   "treinado_ate": "2026-09-30 21:00:00", "grupos": "barras",
+                                                   "vence_controle_media": "True"})
+    assert target_retrain.champion_groups(champion) == ["barras"]
+    market, now = synthetic_bronze(weeks=13), pd.Timestamp("2026-12-03 10:00")
+    with pytest.raises(ValueError, match="grupos"):                                 # dados sem as features do grupo
+        target_retrain.retrain_candle(tracking, "candle_n1", CANDLE_NAME, champion,
+                                      load_training_data(market, target=SMALL), now, n_folds=2)
+    data = load_training_data(market, groups=["barras"], target=SMALL)
+    out = target_retrain.retrain_candle(tracking, "candle_n1", CANDLE_NAME, champion, data, now, n_folds=2)
+    new = tracking.get_model_version(CANDLE_NAME, out["version"])
+    assert new.tags["grupos"] == "barras" and new.tags["vence_controle_media"] == "True"
+    py = mlflow.pyfunc.load_model(f"models:/{CANDLE_NAME}/{out['version']}").unwrap_python_model()
+    assert groups_of(py.feature_columns) == ["barras"]

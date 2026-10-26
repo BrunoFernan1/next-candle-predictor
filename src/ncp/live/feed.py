@@ -4,7 +4,8 @@ A cada `poll_seconds`: publica o candle em formação. Quando um novo candle fec
 grava na bronze -> resolve previsões pendentes -> calcula features -> prevê -> grava no log.
 Com o modelo do formato do candle (etapa 7a), a MESMA linha de features também gera a previsão da máxima,
 mínima e amplitude do próximo candle, com log e resolução próprios (ncp.live.candle_predictions); falha
-nele não impede a previsão de direção.
+nele não impede a previsão de direção. Grupos opcionais de features desse modelo (ex.: barras, desde 2026-10-26)
+entram na mesma linha, calculados a partir das colunas do modelo; só os que usam apenas a bronze H1 do símbolo.
 Só prevê candles que fecharam há no máximo `max_prediction_delay_hours` (sem retroativas).
 Todas as chamadas ao MT5 acontecem nesta thread (a lib não é thread-safe).
 """
@@ -21,7 +22,7 @@ import sqlalchemy
 
 from ncp.config import get_settings
 from ncp.data import bronze, mt5_source
-from ncp.features.build import build_features
+from ncp.features.build import asset_symbols, build_features, groups_of, needs_m30
 from ncp.features.target import target_spec
 from ncp.live import candle_predictions, predictions
 from ncp.live.model_loader import LiveCandleModel, LiveModel
@@ -53,8 +54,10 @@ def candle_dict(row) -> dict:
             "close": float(row["close"]), "volume": int(row["tick_volume"])}
 
 
-def live_feature_rows(engine, table: str, closed_dt: pd.Timestamp, read: int, length: int) -> pd.DataFrame | None:
-    """Últimas `length` linhas de features (completas e corretas) terminando em closed_dt.
+def live_feature_rows(engine, table: str, closed_dt: pd.Timestamp, read: int, length: int,
+                      groups=()) -> pd.DataFrame | None:
+    """Últimas `length` linhas de features (completas e corretas) terminando em closed_dt; `groups`: grupos
+    opcionais de features que usam só esta bronze (ex.: barras).
 
     O histórico lido começa SEMPRE no início de um dia: os acumulados "desde o início da sessão"
     ficariam errados (sem virar NaN) se a leitura começasse no meio de um dia.
@@ -66,7 +69,7 @@ def live_feature_rows(engine, table: str, closed_dt: pd.Timestamp, read: int, le
     day = tail["datetime"].dt.normalize()
     if day.nunique() > 1:
         tail = tail[day > day.iloc[0]].reset_index(drop=True)   # descarta o 1º dia (parcial)
-    feats = build_features(tail)
+    feats = build_features(tail, groups)
     rows = feats[feats["complete"]].tail(length)
     if len(rows) < length or rows["datetime"].iloc[-1] != closed_dt:
         return None
@@ -100,6 +103,9 @@ class LiveFeed:
             self.candle_target = target_spec(candle_model.target)
             self.candle_table = candle_predictions.candle_table(self.symbol, self.timeframe, candle_model.target)
             candle_predictions.ensure_table(self.engine, self.candle_table, candle_model.outputs, candle_model.quantiles)
+        groups = groups_of(candle_model.feature_columns) if candle_model is not None else []
+        self.unsupported_groups = [g for g in groups if needs_m30([g]) or asset_symbols([g])]
+        self.groups = [g for g in groups if g not in self.unsupported_groups]
         self.friday_last_hour = candle_predictions.friday_last_hour(bronze.read_bronze(self.engine, self.bronze_table))
         self.state = LiveState()
         self._stop = threading.Event()
@@ -187,7 +193,7 @@ class LiveFeed:
     def predict(self, closed_dt: pd.Timestamp) -> None:
         length = max(m.sequence_length for m in (self.model, self.candle_model) if m is not None)
         rows = live_feature_rows(self.engine, self.bronze_table, closed_dt,
-                                 self.live["features_lookback"] + length, length)
+                                 self.live["features_lookback"] + length, length, self.groups)
         if rows is None:
             self.state.prediction_note = f"Features incompletas para {closed_dt:%d/%m %H:%M}: sem previsão."
             return
@@ -200,6 +206,10 @@ class LiveFeed:
 
     def predict_candle(self, rows: pd.DataFrame, closed_dt: pd.Timestamp, close: float) -> None:
         m = self.candle_model
+        if self.unsupported_groups:
+            self.state.candle_note = (f"O modelo do formato do candle usa grupos de features sem cálculo ao vivo "
+                                      f"({', '.join(self.unsupported_groups)}): sem previsão do formato.")
+            return
         try:
             values = m.predict(rows)
         except Exception as e:
