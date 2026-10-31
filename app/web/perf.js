@@ -58,7 +58,8 @@
     $("perf-body").classList.add("loading");   // mantém o conteúdo anterior durante a atualização
     $("perf-updated").textContent = "calculando…";
     try {
-      const r = await fetch("/api/performance").then((x) => x.json());
+      const inst = new URLSearchParams(location.search).get("instrumento");
+      const r = await fetch(`/api/performance${inst ? `?instrumento=${encodeURIComponent(inst)}` : ""}`).then((x) => x.json());
       if (!r.ok) throw new Error(r.error || "erro ao calcular");
       state.report = r;
       state.stale = false;

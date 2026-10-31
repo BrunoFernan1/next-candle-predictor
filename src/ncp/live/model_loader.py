@@ -19,7 +19,7 @@ import mlflow
 import pandas as pd
 from mlflow import MlflowClient
 
-from ncp.config import PROJECT_ROOT, get_settings
+from ncp.config import PROJECT_ROOT, get_settings, instrument_path
 
 META_FILE = "meta.json"
 
@@ -103,7 +103,7 @@ class LiveCandleModel:
 
 
 def cache_dir() -> Path:
-    return PROJECT_ROOT / get_settings()["live"]["model_cache_dir"]
+    return instrument_path(PROJECT_ROOT / get_settings()["live"]["model_cache_dir"])
 
 
 def mlflow_available(uri: str | None, timeout: float = 3) -> bool:

@@ -77,7 +77,8 @@
     $("sp-body").classList.add("loading");
     $("sp-updated").textContent = "calculando…";
     try {
-      const r = await fetch("/api/shape_performance").then((x) => x.json());
+      const inst = new URLSearchParams(location.search).get("instrumento");
+      const r = await fetch(`/api/shape_performance${inst ? `?instrumento=${encodeURIComponent(inst)}` : ""}`).then((x) => x.json());
       if (!r.ok) throw new Error(r.error || "erro ao calcular");
       state.report = r;
       state.stale = false;

@@ -1,4 +1,6 @@
-"""Laço ao vivo: lê o MT5 (somente leitura) numa thread dedicada e publica eventos para o app.
+"""Laço ao vivo: lê o MT5 (somente leitura) numa thread dedicada (FeedLoop) e publica eventos para o app.
+Um LiveFeed por instrumento (ativo + tempo gráfico); a thread consulta todos, cada um com a sua configuração
+(ncp.config.use_instrument).
 
 A cada `poll_seconds`: publica o candle em formação. Quando um novo candle fecha:
 grava na bronze -> resolve previsões pendentes -> calcula features -> prevê -> grava no log.
@@ -20,8 +22,9 @@ import MetaTrader5 as mt5
 import pandas as pd
 import sqlalchemy
 
-from ncp.config import get_settings
+from ncp.config import current_instrument, get_settings, use_instrument
 from ncp.data import bronze, mt5_source
+from ncp.data.quality import timeframe_hours
 from ncp.features.build import asset_symbols, build_features, groups_of, needs_m30
 from ncp.features.target import target_spec
 from ncp.live import candle_predictions, predictions
@@ -107,36 +110,9 @@ class LiveFeed:
         self.unsupported_groups = [g for g in groups if needs_m30([g]) or asset_symbols([g])]
         self.groups = [g for g in groups if g not in self.unsupported_groups]
         self.friday_last_hour = candle_predictions.friday_last_hour(bronze.read_bronze(self.engine, self.bronze_table))
+        self.candle_duration = pd.Timedelta(hours=timeframe_hours(self.timeframe))
+        self.instrument = current_instrument()
         self.state = LiveState()
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-        self._initialized = False
-
-    # ------------------------------------------------------------ ciclo de vida
-    def start(self) -> None:
-        self._thread = threading.Thread(target=self._run, name="mt5-feed", daemon=True)
-        self._thread.start()
-
-    def stop(self) -> None:
-        self._stop.set()
-        if self._thread:
-            self._thread.join(timeout=10)
-
-    def _run(self) -> None:
-        while not self._stop.is_set():
-            try:
-                if not self._initialized:
-                    if not mt5.initialize():
-                        raise RuntimeError(f"MT5 não inicializou (terminal aberto?): {mt5.last_error()}")
-                    self._initialized = True
-                self.poll()
-            except Exception as e:
-                self._initialized = False
-                mt5.shutdown()
-                self._set_mt5_error(str(e))
-                traceback.print_exc()
-            self._stop.wait(self.live["poll_seconds"])
-        mt5.shutdown()
 
     def _set_mt5_error(self, msg: str) -> None:
         changed = self.state.mt5_ok or self.state.mt5_error != msg
@@ -180,7 +156,7 @@ class LiveFeed:
             self.publish({"type": "candle_predictions_updated"})
 
         self.state.prediction_note = self.state.candle_note = None
-        delay_h = (now - (closed_dt + pd.Timedelta(hours=1))).total_seconds() / 3600
+        delay_h = (now - (closed_dt + self.candle_duration)).total_seconds() / 3600
         if self.model is None and self.candle_model is None:
             self.state.prediction_note = "Modelo indisponível: sem previsão."
         elif delay_h > self.live["max_prediction_delay_hours"]:
@@ -233,3 +209,54 @@ class LiveFeed:
             "horizons": [{"n": n, "prob_up": probs[n], "band": bands[n]} for n in sorted(probs)],
         }
         self.publish({"type": "prediction", "prediction": self.state.latest_prediction})
+
+
+class FeedLoop:
+    """Thread única do MT5 (a lib não é thread-safe): a cada `poll_seconds`, um ciclo de cada instrumento."""
+
+    def __init__(self, feeds: list[LiveFeed]):
+        self.feeds = feeds
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._initialized = False
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="mt5-feed", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=10)
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self.cycle()
+            self._stop.wait(get_settings()["live"]["poll_seconds"])
+        mt5.shutdown()
+
+    def cycle(self) -> None:
+        """Um ciclo de cada instrumento; com erro (em qualquer um), o MT5 é reiniciado no ciclo seguinte."""
+        try:
+            if not self._initialized:
+                if not mt5.initialize():
+                    raise RuntimeError(f"MT5 não inicializou (terminal aberto?): {mt5.last_error()}")
+                self._initialized = True
+        except Exception as e:
+            for feed in self.feeds:
+                with use_instrument(feed.instrument):
+                    feed._set_mt5_error(str(e))
+            traceback.print_exc()
+            return
+        failed = False
+        for feed in self.feeds:
+            with use_instrument(feed.instrument):
+                try:
+                    feed.poll()
+                except Exception as e:
+                    failed = True
+                    feed._set_mt5_error(str(e))
+                    traceback.print_exc()
+        if failed:
+            self._initialized = False
+            mt5.shutdown()

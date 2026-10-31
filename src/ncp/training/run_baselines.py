@@ -22,7 +22,7 @@ from mlflow import MlflowClient
 from mlflow.models import infer_signature
 from tqdm import tqdm
 
-from ncp.config import PROJECT_ROOT, get_settings
+from ncp.config import PROJECT_ROOT, add_instrument_argument, get_settings, instrument_path, set_instrument
 from ncp.features.target import output_label, target_column
 from ncp.training.dataset import future_close_column, load_training_data, model_features, split_holdout
 from ncp.training.metrics import (block_bootstrap_diff, calibration_table, class_logloss, class_metrics,
@@ -32,8 +32,15 @@ from ncp.training.pyfunc_model import DirectionModel
 from ncp.training.splits import walk_forward_folds
 from ncp.training.weights import WeightScheme, configured_schemes
 
-CACHE_DIR = PROJECT_ROOT / "data" / "walk_forward"
-SELECTION_FILE = CACHE_DIR / "selection.json"
+CACHE_DIR = PROJECT_ROOT / "data" / "walk_forward"   # instrumento padrão (os outros: ncp.config.instrument_path)
+
+
+def cache_dir() -> Path:
+    return instrument_path(CACHE_DIR)
+
+
+def selection_file() -> Path:
+    return cache_dir() / "selection.json"
 
 
 # ---------------------------------------------------------------- utilidades
@@ -213,7 +220,7 @@ def mean_significance(preds: dict[str, pd.DataFrame], winner: str, rivals: list[
 def run_walk_forward() -> None:
     settings = get_settings()
     check_mlflow()
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cache_dir().mkdir(parents=True, exist_ok=True)
 
     dev, _ = split_holdout(load_training_data())
     feats = model_features(dev)
@@ -223,7 +230,7 @@ def run_walk_forward() -> None:
     print(f"Desenvolvimento: {len(dev)} linhas ({dev['datetime'].min()} -> {dev['datetime'].max()}) | "
           f"{len(folds)} folds ({folds[0].test_month} -> {folds[-1].test_month}) | {len(feats)} features")
 
-    all_preds, summary = {}, []
+    summary = []
     with mlflow.start_run(run_name=f"walk_forward_{datetime.now():%Y%m%d-%H%M}") as parent:
         mlflow.set_tags({"stage": "walk_forward"})
         mlflow.log_params({"n_folds": len(folds), "primeiro_mes_teste": str(folds[0].test_month),
@@ -232,7 +239,7 @@ def run_walk_forward() -> None:
         for model_name in ALL_MODELS:
             for scheme in configured_schemes():
                 combo = f"{model_name}__{scheme.name}"
-                cache = CACHE_DIR / f"{combo}.pkl"
+                cache = cache_dir() / f"{combo}.pkl"
                 if cache.exists():
                     preds = pd.read_pickle(cache)
                 else:
@@ -244,7 +251,6 @@ def run_walk_forward() -> None:
                             parts.append(prediction_frame(te, p, n, str(fold.test_month)))
                     preds = pd.concat(parts, ignore_index=True)
                     preds.to_pickle(cache)
-                all_preds[combo] = preds
 
                 metrics, coverage, calib = evaluate(preds, settings)
                 fold_metrics = pd.DataFrame([
@@ -264,6 +270,9 @@ def run_walk_forward() -> None:
         winner = summary.iloc[0]["combo"]
         best_naive = {m: summary[summary["modelo"] == m].iloc[0]["combo"] for m in NAIVE_MODELS}
         rivals = [c for c in best_naive.values() if c != winner]
+        # Só o vencedor e os ingênuos voltam do cache: as previsões de todas as combinações juntas não cabem
+        # na memória em tempos gráficos curtos (ex.: BTCUSD M5, 36 combinações x 51 folds)
+        all_preds = {c: pd.read_pickle(cache_dir() / f"{c}.pkl") for c in [winner, *rivals]}
         sig = significance(all_preds, winner, rivals, settings)
 
         _, cov_w, calib_w = evaluate(all_preds[winner], settings)
@@ -276,7 +285,7 @@ def run_walk_forward() -> None:
         for n, g in all_preds[winner].groupby("horizon"):
             conf = np.abs(g["p"].to_numpy() - 0.5)
             thresholds[str(n)] = {str(b): float(np.quantile(conf, 1 - b)) for b in settings["report"]["coverage_bands"]}
-        SELECTION_FILE.write_text(json.dumps({
+        selection_file().write_text(json.dumps({
             "winner": winner, "best_naive": best_naive, "coverage_thresholds": thresholds,
             "walk_forward_run_id": parent.info.run_id,
         }, indent=2), encoding="utf-8")
@@ -296,9 +305,9 @@ def run_walk_forward() -> None:
 def run_holdout(force: bool) -> None:
     settings = get_settings()
     check_mlflow()
-    if not SELECTION_FILE.exists():
+    if not selection_file().exists():
         raise SystemExit("Rode primeiro --stage walk-forward.")
-    sel = json.loads(SELECTION_FILE.read_text(encoding="utf-8"))
+    sel = json.loads(selection_file().read_text(encoding="utf-8"))
 
     exp = mlflow.get_experiment_by_name(settings["mlflow"]["experiment_name"])
     done = mlflow.search_runs([exp.experiment_id], filter_string="tags.stage = 'holdout'")
@@ -378,7 +387,9 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--stage", choices=["walk-forward", "holdout"], required=True)
     parser.add_argument("--force-holdout", action="store_true")
+    add_instrument_argument(parser)
     args = parser.parse_args()
+    set_instrument(args.instrumento)
     if args.stage == "walk-forward":
         run_walk_forward()
     else:

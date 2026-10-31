@@ -24,10 +24,10 @@ import pandas as pd
 from mlflow import MlflowClient
 from mlflow.utils.file_utils import local_file_uri_to_path
 
-from ncp.config import PROJECT_ROOT, get_settings
+from ncp.config import PROJECT_ROOT, add_instrument_argument, get_settings, instrument_path, set_instrument
 
 ARTIFACTS_ROOT = PROJECT_ROOT / "infra" / "mlflow" / "artifacts"
-CACHE_DIR = PROJECT_ROOT / "data" / "walk_forward"
+CACHE_DIR = PROJECT_ROOT / "data" / "walk_forward"   # instrumento padrão (os outros: ncp.config.instrument_path)
 EX_CHAMPION_TAG = "ex_champion"
 CHAMPION_SINCE_TAG = "champion_desde"
 PIN_TAG = "manter"
@@ -208,9 +208,9 @@ def apply_cleanup(client: MlflowClient, name: str, plan: pd.DataFrame) -> float:
 
 def walk_forward_cache(client: MlflowClient, experiment_name: str) -> tuple[list[Path], float, bool]:
     """(arquivos .pkl, MB, pode_apagar). Só pode apagar se o holdout desse walk-forward já rodou."""
-    files = sorted(CACHE_DIR.glob("*.pkl"))
+    files = sorted(instrument_path(CACHE_DIR).glob("*.pkl"))
     mb = sum(f.stat().st_size for f in files) / 1e6
-    selection = CACHE_DIR / "selection.json"
+    selection = instrument_path(CACHE_DIR) / "selection.json"
     if not files or not selection.exists():
         return files, mb, False
     wf_id = json.loads(selection.read_text(encoding="utf-8"))["walk_forward_run_id"]
@@ -232,7 +232,10 @@ def main() -> None:
                    help="modelo de um alvo de [targets.<nome>] (registered_model_name); padrão: o de direção")
     c = sub.add_parser("cleanup")
     c.add_argument("--apply", action="store_true")
+    for sp in (p, c):
+        add_instrument_argument(sp)
     args = parser.parse_args()
+    set_instrument(args.instrumento)
 
     settings = get_settings()
     check_mlflow()

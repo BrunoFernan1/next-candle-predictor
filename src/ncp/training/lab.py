@@ -34,13 +34,14 @@ sozinha quando o código das features ou do alvo muda).
 import argparse
 import hashlib
 from datetime import datetime
+from pathlib import Path
 
 import mlflow
 import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
-from ncp.config import PROJECT_ROOT, get_settings
+from ncp.config import PROJECT_ROOT, add_instrument_argument, get_settings, instrument_path, set_instrument
 from ncp.features.build import GROUP_PREFIXES
 from ncp.features.target import output_label, target_column, target_spec
 from ncp.training.calibration import rolling_calibration
@@ -51,7 +52,7 @@ from ncp.training.run_baselines import (check_mlflow, evaluate, fit_predict, log
                                         prediction_frame, significance)
 from ncp.training.splits import walk_forward_folds
 
-CACHE_DIR = PROJECT_ROOT / "data" / "lab_cache"
+CACHE_DIR = PROJECT_ROOT / "data" / "lab_cache"   # instrumento padrão (os outros: ncp.config.instrument_path)
 CONTROL = "controle"
 
 
@@ -69,6 +70,10 @@ def group_of(column: str) -> str:
 
 def experiment_features(data: pd.DataFrame, groups: list[str]) -> list[str]:
     return [c for c in model_features(data) if group_of(c) in ["base"] + groups]
+
+
+def cache_dir() -> Path:
+    return instrument_path(CACHE_DIR)
 
 
 def cache_key(recipe: str, data: pd.DataFrame, feats: list[str], folds, horizons, target=None) -> str:
@@ -98,7 +103,7 @@ def run_recipe(recipe: str, data: pd.DataFrame, folds, feats, horizons,
     if kind != "arvore":
         raise SystemExit("O laboratório usa receitas de árvore/ingênuas (a rede não aceita features vazias).")
     key = cache_key(recipe, data, feats, folds, horizons, target)
-    cache = CACHE_DIR / f"{recipe}__{key}.pkl"
+    cache = cache_dir() / f"{recipe}__{key}.pkl"
     if cache.exists():
         return pd.read_pickle(cache)
 
@@ -115,7 +120,7 @@ def run_recipe(recipe: str, data: pd.DataFrame, folds, feats, horizons,
     importance = pd.DataFrame({"feature": feats, "grupo": [group_of(c) for c in feats],
                                "importancia": np.mean(imps, axis=0) if imps else np.nan})
     out = (pd.concat(parts, ignore_index=True), importance.sort_values("importancia", ascending=False))
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cache.parent.mkdir(parents=True, exist_ok=True)
     pd.to_pickle(out, cache)
     return out
 
@@ -142,7 +147,9 @@ def main() -> None:
     parser.add_argument("--calibracao", nargs="+", type=int, default=[],
                         help="alvos com quantis: janelas (meses) da calibração conformal do controle, ex.: 6 12 "
                              "(com grupos, uma janela só, aplicada ao controle e aos grupos)")
+    add_instrument_argument(parser)
     args = parser.parse_args()
+    set_instrument(args.instrumento)
 
     s = get_settings()
     lab = s["lab"]
@@ -225,6 +232,10 @@ def main() -> None:
         run_name += "_walk_forward_completo" if args.folds == "todos" else ""
         run_name += f"_calibrado_{calibrate_all}m" if calibrate_all else ""
         vs_control_mean = mean_significance(preds, name, [CONTROL], s, target) if vs_control is not None else None
+        if name != CONTROL and name not in calibrated:
+            # Não são mais lidas: as previsões de todos os experimentos juntas podem não caber na memória no
+            # walk-forward completo em tempos gráficos curtos (ex.: BTCUSD M5, 6 experimentos x 51 folds)
+            del preds[name]
         with mlflow.start_run(run_name=f"{run_name}_{datetime.now():%Y%m%d-%H%M}") as run:
             run_ids[name] = run.info.run_id
             mlflow.set_tags({"stage": "laboratorio", "alvo": target.name, "grupos": "+".join(groups), "receita": recipe,

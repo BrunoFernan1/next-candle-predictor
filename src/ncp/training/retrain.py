@@ -23,7 +23,7 @@ from mlflow import MlflowClient
 from mlflow.models import infer_signature
 from tqdm import tqdm
 
-from ncp.config import get_settings
+from ncp.config import add_instrument_argument, get_settings, set_instrument
 from ncp.training.dataset import load_training_data, model_features
 from ncp.training.dl_model import DLConfig, ensemble_proba
 from ncp.training.pyfunc_model import DirectionModel, SequenceDirectionModel
@@ -154,7 +154,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Retreino mensal dos champions (direção e formato do candle; registra challengers).")
     parser.add_argument("--force", action="store_true", help="roda mesmo sem mês completo novo")
     parser.add_argument("--sem-atualizar", action="store_true", help="não lê o MT5 (bronze já atualizada)")
+    add_instrument_argument(parser)
     args = parser.parse_args()
+    set_instrument(args.instrumento)
 
     from ncp.live.feed import server_now
     from ncp.data import update
@@ -165,7 +167,11 @@ def main() -> None:
     client = MlflowClient()
     now = server_now(s["market"]["server_timezone"])
     name = s["mlflow"]["registered_model_name"]
-    jobs = [("direção", name, client.get_model_version_by_alias(name, s["mlflow"]["champion_alias"]), None)]
+    try:
+        jobs = [("direção", name, client.get_model_version_by_alias(name, s["mlflow"]["champion_alias"]), None)]
+    except Exception:   # instrumento sem modelo de direção (ex.: só o formato do candle)
+        print(f"direção: {name} não tem champion; nada a retreinar para ele.")
+        jobs = []
     jobs += [(f"formato do candle ({t})", n, champ, t) for t, n, champ in target_retrain.candle_champions(client)]
     due = []
     for label, model_name, champion, target in jobs:

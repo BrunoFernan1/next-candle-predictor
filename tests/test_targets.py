@@ -3,12 +3,13 @@ import pandas as pd
 import pytest
 from sklearn.metrics import log_loss, mean_pinball_loss
 
-from ncp.config import get_settings
+from ncp import config
+from ncp.config import INSTRUMENT_ENV, get_settings, use_instrument
 from ncp.features.build import build_dataset, feature_columns
 from ncp.features.candles import candle_features
 from ncp.features.target import (AUX_LAST, AUX_MEAN, END_OF_DAY, TargetSpec, amplitude_reference, aux_hour_column,
-                                 default_target, future_close, output_label, spec_from_config, target_column,
-                                 target_spec)
+                                 default_target, future_close, horizon_rule, output_label, seasonal_amplitude,
+                                 spec_from_config, target_column, target_spec)
 from ncp.training import lab
 from ncp.training.dataset import load_training_data, model_features, purge_candles, split_holdout
 from ncp.training.metrics import class_logloss, class_metrics, pinball, quantile_metrics
@@ -17,6 +18,7 @@ from ncp.training.models import (ClassPersistence, ClassRates, ConstantQuantiles
 from ncp.training.run_baselines import evaluate, frame_loss, significance
 from ncp.training.splits import walk_forward_folds
 from tests.test_feature_groups import synthetic_m30, to_h1
+from tests.test_instruments import OTHER, other_instrument, with_instrument
 
 # Parâmetros só de teste (os dos experimentos reais são aprovados pelo usuário)
 ZONE = TargetSpec("zona_teste", "direcao_zona_morta", (1, 3), multiples=(0.5, 1.0), reference_window=5)
@@ -230,3 +232,73 @@ def test_seasonal_reference_uses_same_hour_of_previous_days(h1):
     with pytest.raises(ValueError):
         TargetSpec("x", "direcao", (1,), seasonal_days=5)
     assert SEASONAL.horizon_of("amplitude_2") == 2 and DAY.horizon_of(END_OF_DAY) == END_OF_DAY
+
+
+# ------------------------------------------------------------------ regra do horizonte por instrumento (M2)
+def m5_candles(times) -> pd.DataFrame:
+    """Candles M5 sintéticos nos horários dados (amplitude diferente em cada um)."""
+    dt = pd.to_datetime(pd.Series(times))
+    close = 100 + np.arange(len(dt)) * 0.1
+    spread = 0.05 + (np.arange(len(dt)) % 7) * 0.01
+    return pd.DataFrame({"datetime": dt, "open": close, "high": close + spread, "low": close - spread, "close": close})
+
+
+@pytest.fixture
+def consecutive(monkeypatch):
+    """Instrumento de teste M5 com a regra `consecutivos` (a do BTCUSD M5)."""
+    monkeypatch.delenv(INSTRUMENT_ENV, raising=False)
+    with_instrument(monkeypatch, other_instrument() | {"target": {"horizon_rule": "consecutivos"}})
+    with use_instrument(OTHER):
+        yield
+    monkeypatch.undo()
+    config.instrument_settings.cache_clear()
+
+
+def test_consecutive_rule_skips_pauses_and_gaps_but_not_the_week_boundary(consecutive):
+    times = (list(pd.date_range("2026-10-23 22:40", "2026-10-23 22:55", freq="5min"))      # sexta até a pausa
+             + list(pd.date_range("2026-10-24 09:00", "2026-10-24 09:20", freq="5min"))    # sábado 09h
+             + list(pd.date_range("2026-10-24 09:30", "2026-10-24 09:40", freq="5min"))    # falta o de 09:25
+             + list(pd.date_range("2026-10-25 23:50", "2026-10-26 00:10", freq="5min")))   # domingo -> segunda
+    df = m5_candles(times)
+    at = {t: i for i, t in enumerate(df["datetime"])}
+    ts = pd.Timestamp
+    assert horizon_rule() == "consecutivos"
+    f1, f2 = future_close(df, 1), future_close(df, 2)
+    assert np.isnan(f1[at[ts("2026-10-23 22:55")]])                  # atravessaria a pausa de sexta a sábado
+    assert np.isnan(f2[at[ts("2026-10-23 22:50")]])
+    assert f1[at[ts("2026-10-23 22:50")]] == df["close"][at[ts("2026-10-23 22:55")]]
+    assert np.isnan(f1[at[ts("2026-10-24 09:20")]]) and np.isnan(f2[at[ts("2026-10-24 09:15")]])   # buraco
+    assert f2[at[ts("2026-10-24 09:30")]] == df["close"][at[ts("2026-10-24 09:40")]]
+    assert f2[at[ts("2026-10-25 23:55")]] == df["close"][at[ts("2026-10-26 00:05")]]   # semana nova, sem pausa
+    shape = CANDLE.compute(df)
+    valid = shape[target_column("amplitude_1")].notna()
+    expected = f1.notna() & shape[AUX_MEAN].notna()
+    assert valid.equals(expected) and valid.any()
+
+    with use_instrument(config.default_instrument()):                 # Ger40: mesma semana, como sempre
+        assert horizon_rule() == "mesma_semana"
+        g1 = future_close(df, 1)
+        assert g1[at[ts("2026-10-23 22:55")]] == df["close"][at[ts("2026-10-24 09:00")]]
+        assert np.isnan(g1[at[ts("2026-10-25 23:55")]])
+
+
+def test_unknown_horizon_rule_is_refused(monkeypatch):
+    monkeypatch.delenv(INSTRUMENT_ENV, raising=False)
+    with_instrument(monkeypatch, other_instrument() | {"target": {"horizon_rule": "qualquer"}})
+    with use_instrument(OTHER), pytest.raises(ValueError, match="horizon_rule"):
+        future_close(m5_candles(pd.date_range("2026-10-26", periods=5, freq="5min")), 1)
+    monkeypatch.undo()
+    config.instrument_settings.cache_clear()
+
+
+def test_seasonal_reference_uses_the_same_time_slot_in_m5():
+    """No M5, a referência sazonal é o mesmo horário (hora:minuto) dos dias anteriores, não os candles anteriores da
+    mesma hora."""
+    df = m5_candles(pd.date_range("2026-10-20", "2026-10-22 23:55", freq="5min"))
+    amp = (df["high"] - df["low"]) / df["close"] * 100
+    out = seasonal_amplitude(df, 2)
+    for t in ["2026-10-22 10:05", "2026-10-22 00:00", "2026-10-22 23:55"]:
+        t = pd.Timestamp(t)
+        prev = [df.index[df["datetime"] == t - pd.Timedelta(days=d)][0] for d in (1, 2)]
+        assert out[df.index[df["datetime"] == t][0]] == pytest.approx(amp[prev].mean())
+    assert out[df["datetime"] < "2026-10-22"].isna().all()                       # só 1 dia antes: sem referência

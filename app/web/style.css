@@ -60,6 +60,11 @@ body {
 .brand-mark { width: 32px; height: 32px; }
 .brand-name { font-weight: 650; font-size: 16px; letter-spacing: 0.2px; }
 .brand-sub { color: var(--muted); font-size: 12px; }
+.inst-select {
+  background: var(--surface-2); color: var(--text-primary); border: 1px solid var(--border);
+  border-radius: 6px; font: inherit; padding: 1px 4px; cursor: pointer;
+}
+.inst-select:focus-visible { outline: 2px solid var(--up); outline-offset: 1px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .chip {
   display: inline-flex; align-items: center; gap: 8px;

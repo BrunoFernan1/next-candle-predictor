@@ -23,7 +23,7 @@ import mlflow
 import pandas as pd
 from tqdm import tqdm
 
-from ncp.config import get_settings
+from ncp.config import add_instrument_argument, get_settings, set_instrument
 from ncp.features.target import TargetSpec, output_label, target_spec
 from ncp.training.calibration import rolling_calibration
 from ncp.training.dataset import load_training_data, purge_candles
@@ -129,7 +129,9 @@ def main() -> None:
     parser.add_argument("--grupos", default="",
                         help="grupos de features do modelo, ex.: barras ou barras+diario (compara com o controle)")
     parser.add_argument("--force", action="store_true", help="roda de novo mesmo se o holdout deste alvo já rodou")
+    add_instrument_argument(parser)
     args = parser.parse_args()
+    set_instrument(args.instrumento)
 
     s = get_settings()
     try:

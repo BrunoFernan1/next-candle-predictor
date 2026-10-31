@@ -23,7 +23,7 @@ import pandas as pd
 from mlflow import MlflowClient
 from mlflow.models import infer_signature
 
-from ncp.config import get_settings
+from ncp.config import add_instrument_argument, get_settings, set_instrument
 from ncp.features.build import groups_of
 from ncp.features.target import TargetSpec, target_column, target_spec
 from ncp.training.calibration import conformal_shifts
@@ -153,7 +153,9 @@ def main() -> None:
                         help="registra mesmo sem todas as saídas aprovadas no holdout (grava quais foram aprovadas)")
     parser.add_argument("--grupos", default="",
                         help="grupos de features aprovados no holdout x controle (holdout_alvo.bat --grupos), ex.: barras")
+    add_instrument_argument(parser)
     args = parser.parse_args()
+    set_instrument(args.instrumento)
 
     s = get_settings()
     try:

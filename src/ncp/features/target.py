@@ -1,7 +1,11 @@
 """Alvos (targets). O do champion é a família `direcao`: close[t+n] > close[t] (empate/queda = 0).
 
-Fica vazio (NaN) quando t+n não existe ainda ou cai em outra semana (segunda a domingo)
-em relação a t — o gap do fim de semana é outro fenômeno. A pausa noturna é mantida.
+Fica vazio (NaN) quando t+n não existe ainda ou não pode ser comparado a t pela regra `target.horizon_rule` do
+instrumento (vale para todas as famílias):
+- `mesma_semana` (Ger40): t+n na mesma semana (segunda a domingo) que t — o gap do fim de semana é outro
+  fenômeno. A pausa noturna é mantida.
+- `consecutivos` (BTCUSD M5, aprovada em 2026-10-26): t+n exatamente n candles do tempo gráfico depois de t, sem
+  pausa nem buraco no meio (o BTC negocia no fim de semana, mas para de sexta 23h a sábado 09h).
 
 Famílias (Etapa 0 da mudança de alvo, aprovada em 2026-10-24). O alvo padrão `direcao` vem de
 [target]; os outros, de [targets.<nome>] do settings.toml (scripts\\lab.bat --alvo <nome>):
@@ -14,9 +18,10 @@ Famílias (Etapa 0 da mudança de alvo, aprovada em 2026-10-24). O alvo padrão 
   (high - close[t]), `minima` (close[t] - low) e `amplitude` (high - low). As colunas `aux_*`
   (amplitude do candle t e média dos `reference_window` candles até t) servem às linhas de base
   ingênuas, nunca aos modelos. Linhas sem a média ficam sem alvo. Com `seasonal_days` (D), também
-  `aux_amplitude_hora_pct_<n>`: média das amplitudes dos D candles anteriores na MESMA HORA do candle
-  t+n (aprovada em 2026-10-24) — estão em dias anteriores, então só usam dados até t. A hora 1 só
-  existe no inverno europeu: os D candles dela podem vir do inverno anterior.
+  `aux_amplitude_hora_pct_<n>`: média das amplitudes dos D candles anteriores no MESMO HORÁRIO (hora:minuto) do
+  candle t+n (aprovada em 2026-10-24 por hora; hora:minuto desde 2026-10-26, para o M5: no H1 é a mesma coisa) —
+  estão em dias anteriores, então só usam dados até t. A hora 1 só existe no inverno europeu: os D candles dela
+  podem vir do inverno anterior.
 """
 from dataclasses import dataclass
 
@@ -24,6 +29,7 @@ import numpy as np
 import pandas as pd
 
 from ncp.config import get_settings
+from ncp.data.quality import timeframe_hours
 
 FAMILY_KIND = {"direcao": "binario", "direcao_zona_morta": "classes", "formato_candle": "quantis"}
 CLASSES = ["baixa", "neutro", "alta"]
@@ -31,6 +37,8 @@ COMPONENTS = ["maxima", "minima", "amplitude"]
 END_OF_DAY = "fim_dia"
 AUX_LAST = "aux_amplitude_pct"
 AUX_MEAN = "aux_amplitude_media_pct"
+SAME_WEEK, CONSECUTIVE = "mesma_semana", "consecutivos"
+HORIZON_RULES = (SAME_WEEK, CONSECUTIVE)
 
 
 def aux_hour_column(n: int) -> str:
@@ -53,15 +61,32 @@ def output_label(key) -> str:
     return f"{head}_n{n}" if head and n.isdigit() else str(key)
 
 
+def horizon_rule() -> str:
+    """Regra de validade de t+n do instrumento atual (target.horizon_rule; padrão `mesma_semana`)."""
+    rule = get_settings()["target"].get("horizon_rule", SAME_WEEK)
+    if rule not in HORIZON_RULES:
+        raise ValueError(f"target.horizon_rule inválida: {rule} (válidas: {list(HORIZON_RULES)})")
+    return rule
+
+
+def comparable(df: pd.DataFrame, n: int) -> pd.Series:
+    """True onde o candle t+n existe e pode ser alvo de t, pela regra do instrumento (ver docstring do módulo)."""
+    dt = df["datetime"]
+    if horizon_rule() == CONSECUTIVE:
+        step = pd.Timedelta(hours=timeframe_hours(get_settings()["market"]["timeframe"]))
+        return (dt.shift(-n) - dt) == n * step
+    week = dt.dt.to_period("W-SUN")
+    return week.shift(-n) == week
+
+
 def future_close(df: pd.DataFrame, horizon) -> pd.Series:
-    """close[t+n] na mesma semana, ou o último close do mesmo dia ("fim_dia"); NaN se não existir."""
+    """close[t+n] comparável a t (`comparable`), ou o último close do mesmo dia ("fim_dia"); NaN se não existir."""
     if horizon == END_OF_DAY:
         day = df["datetime"].dt.normalize()
         last = df.groupby(day)["close"].transform("last")
         has_after = (day.shift(-1) == day) & (day < day.max())     # o último dia pode estar incompleto
         return last.where(has_after)
-    week = df["datetime"].dt.to_period("W-SUN")
-    return df["close"].shift(-horizon).where(week.shift(-horizon) == week)
+    return df["close"].shift(-horizon).where(comparable(df, horizon))
 
 
 def build_targets(df: pd.DataFrame, horizons) -> pd.DataFrame:
@@ -80,9 +105,11 @@ def amplitude_reference(df: pd.DataFrame, window: int) -> tuple[pd.Series, pd.Se
 
 
 def seasonal_amplitude(df: pd.DataFrame, days: int) -> pd.Series:
-    """Em cada candle: média das amplitudes (% do fechamento) dos `days` candles ANTERIORES da mesma hora."""
+    """Em cada candle: média das amplitudes (% do fechamento) dos `days` candles ANTERIORES do mesmo horário
+    (hora:minuto; no H1, a mesma hora)."""
     amp = (df["high"] - df["low"]) / df["close"] * 100
-    return amp.groupby(df["datetime"].dt.hour).transform(lambda s: s.shift(1).rolling(days, min_periods=days).mean())
+    slot = df["datetime"].dt.hour * 60 + df["datetime"].dt.minute
+    return amp.groupby(slot).transform(lambda s: s.shift(1).rolling(days, min_periods=days).mean())
 
 
 def dead_zone_targets(df: pd.DataFrame, horizons, multiples, window: int) -> pd.DataFrame:
@@ -101,13 +128,12 @@ def candle_targets(df: pd.DataFrame, horizons, components, window: int, seasonal
     """Família `formato_candle`: componentes do candle t+n em % do close[t] + referências `aux_*`."""
     amp, ref = amplitude_reference(df, window)
     seasonal = seasonal_amplitude(df, seasonal_days) if seasonal_days else None
-    week = df["datetime"].dt.to_period("W-SUN")
     c = df["close"]
     out = pd.DataFrame(index=df.index)
     for n in horizons:
         high, low = df["high"].shift(-n), df["low"].shift(-n)
         values = {"maxima": (high - c) / c * 100, "minima": (c - low) / c * 100, "amplitude": (high - low) / c * 100}
-        valid = (week.shift(-n) == week) & ref.notna()
+        valid = comparable(df, n) & ref.notna()
         for comp in components:
             out[target_column(f"{comp}_{n}")] = values[comp].where(valid)
         if seasonal is not None:

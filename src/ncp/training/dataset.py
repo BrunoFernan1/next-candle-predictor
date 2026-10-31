@@ -17,7 +17,7 @@ def load_training_data(bronze_df: pd.DataFrame | None = None, groups=(),
                        target: TargetSpec | None = None) -> pd.DataFrame:
     """Linhas completas a partir de market.train_start, com close, custo e close futuro por horizonte.
 
-    O close futuro só existe onde o target existe (mesma regra da semana) e só nos alvos de direção.
+    O close futuro só existe onde o target existe (mesma regra de validade do horizonte) e só nos alvos de direção.
     `groups`: grupos opcionais de features (ver ncp.features.build); a bronze M30 e as H1 dos outros
     ativos são lidas do banco quando necessárias. `target`: alvo (padrão: o do champion).
     """

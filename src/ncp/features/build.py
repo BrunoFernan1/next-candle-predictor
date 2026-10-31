@@ -11,9 +11,11 @@ podem ficar vazias (ex.: SMA200 do W1 antes de 2020-12); `complete` olha só o c
 todos os experimentos usam as mesmas linhas. Grupos de outros ativos (`eua`, `europa`, ...) vêm de
 features.cross_assets e precisam das bronzes H1 desses ativos (`assets`).
 """
+import argparse
+
 import pandas as pd
 
-from ncp.config import get_settings
+from ncp.config import add_instrument_argument, get_settings, set_instrument
 from ncp.data import bronze
 from ncp.features.brooks import bar_features, micro_channel_features, pullback_features, swing_features
 from ncp.features.candles import candle_features
@@ -94,6 +96,9 @@ def build_dataset(bronze_df: pd.DataFrame, groups=(), m30: pd.DataFrame | None =
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Grava a tabela de features (inspeção) e conta os targets.")
+    add_instrument_argument(parser)
+    set_instrument(parser.parse_args().instrumento)
     settings = get_settings()
     symbol, tf = settings["market"]["symbol"], settings["market"]["timeframe"]
     engine = bronze.get_engine()

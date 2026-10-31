@@ -9,6 +9,7 @@ import argparse
 import json
 from dataclasses import asdict
 from datetime import datetime
+from pathlib import Path
 
 import mlflow
 import numpy as np
@@ -17,7 +18,7 @@ from mlflow import MlflowClient
 from mlflow.models import infer_signature
 from tqdm import tqdm
 
-from ncp.config import PROJECT_ROOT, get_settings
+from ncp.config import PROJECT_ROOT, add_instrument_argument, get_settings, instrument_path, set_instrument
 from ncp.features.target import target_column
 from ncp.training.dataset import load_training_data, model_features, split_holdout
 from ncp.training.dl_model import DLConfig, SequenceModel, configured_grid, ensemble_proba
@@ -26,10 +27,12 @@ from ncp.training.run_baselines import (calibration_plot, check_mlflow, evaluate
                                         prediction_frame, scheme_from_name, significance)
 from ncp.training.splits import walk_forward_folds
 
-CACHE = PROJECT_ROOT / "data" / "dl_cache"
-SELECTION_FILE = CACHE / "selection.json"
-WF_FILE = CACHE / "walk_forward.json"
+CACHE = PROJECT_ROOT / "data" / "dl_cache"   # instrumento padrão (os outros: ncp.config.instrument_path)
 DL = "rede"
+
+
+def cache_dir() -> Path:
+    return instrument_path(CACHE)
 
 
 def arrays(data: pd.DataFrame, feats, horizons):
@@ -57,7 +60,7 @@ def run_select() -> None:
     s = get_settings()
     dl, horizons, purge = s["dl"], s["target"]["horizons"], s["validation"]["purge_candles"]
     check_mlflow(dl["experiment_name"])
-    CACHE.mkdir(parents=True, exist_ok=True)
+    cache_dir().mkdir(parents=True, exist_ok=True)
 
     dev, _ = split_holdout(load_training_data())
     feats = model_features(dev)
@@ -70,7 +73,7 @@ def run_select() -> None:
     with mlflow.start_run(run_name=f"dl_selecao_{datetime.now():%Y%m%d-%H%M}"):
         mlflow.set_tags({"stage": "dl_selecao"})
         for cfg in configured_grid(dl["selection_seed"]):
-            cache = CACHE / f"sel__{cfg.name}.pkl"
+            cache = cache_dir() / f"sel__{cfg.name}.pkl"
             if cache.exists():
                 preds, epochs = pd.read_pickle(cache)
             else:
@@ -94,7 +97,7 @@ def run_select() -> None:
         log_tables({"ranking.csv": summary})
         best = summary.iloc[0]
         mlflow.set_tags({"vencedor": best["config"]})
-        SELECTION_FILE.write_text(json.dumps({"arch": best["arch"], "length": int(best["length"]),
+        (cache_dir() / "selection.json").write_text(json.dumps({"arch": best["arch"], "length": int(best["length"]),
                                               "hidden": int(best["hidden"])}, indent=2), encoding="utf-8")
     pd.set_option("display.width", 200)
     print("\n=== Ranking da seleção (log-loss média; menor é melhor) ===")
@@ -104,9 +107,9 @@ def run_select() -> None:
 
 
 def selected_config() -> DLConfig:
-    if not SELECTION_FILE.exists():
+    if not (cache_dir() / "selection.json").exists():
         raise SystemExit("Rode primeiro --stage select.")
-    d = json.loads(SELECTION_FILE.read_text(encoding="utf-8"))
+    d = json.loads((cache_dir() / "selection.json").read_text(encoding="utf-8"))
     return DLConfig(d["arch"], d["length"], d["hidden"])
 
 
@@ -125,7 +128,7 @@ def run_walk_forward() -> None:
 
     per_seed = []
     for seed in dl["final_seeds"]:
-        cache = CACHE / f"wf__{cfg.name}__s{seed}.pkl"
+        cache = cache_dir() / f"wf__{cfg.name}__s{seed}.pkl"
         if cache.exists():
             per_seed.append(pd.read_pickle(cache))
             continue
@@ -142,9 +145,9 @@ def run_walk_forward() -> None:
 
     # Linhas de base nos mesmos folds (o cache da Fase 3 foi apagado)
     all_preds = {DL: dl_preds}
-    (CACHE / "baselines").mkdir(parents=True, exist_ok=True)
+    (cache_dir() / "baselines").mkdir(parents=True, exist_ok=True)
     for combo in dl["baseline_rivals"]:
-        cache = CACHE / "baselines" / f"{combo}.pkl"
+        cache = cache_dir() / "baselines" / f"{combo}.pkl"
         if not cache.exists():
             model_name, scheme_name = combo.split("__")
             scheme = scheme_from_name(scheme_name)
@@ -173,7 +176,7 @@ def run_walk_forward() -> None:
         _, cov, calib = results[DL]
         mlflow.log_figure(calibration_plot(calib, f"Walk-forward: rede {cfg.name}"), "calibracao_rede.png")
         log_tables({"significancia.csv": sig, "cobertura_rede.csv": cov})
-    WF_FILE.write_text(json.dumps({"config": asdict(cfg), "thresholds": thresholds, "wf_pass": wf_pass,
+    (cache_dir() / "walk_forward.json").write_text(json.dumps({"config": asdict(cfg), "thresholds": thresholds, "wf_pass": wf_pass,
                                    "run_id": run.info.run_id}, indent=2), encoding="utf-8")
 
     pd.set_option("display.width", 200)
@@ -192,9 +195,9 @@ def run_holdout(force: bool) -> None:
     s = get_settings()
     dl, horizons, purge = s["dl"], s["target"]["horizons"], s["validation"]["purge_candles"]
     check_mlflow(dl["experiment_name"])
-    if not WF_FILE.exists():
+    if not (cache_dir() / "walk_forward.json").exists():
         raise SystemExit("Rode primeiro --stage walk-forward.")
-    wf = json.loads(WF_FILE.read_text(encoding="utf-8"))
+    wf = json.loads((cache_dir() / "walk_forward.json").read_text(encoding="utf-8"))
     cfg = DLConfig(**{k: wf["config"][k] for k in ("arch", "length", "hidden")})
 
     exp = mlflow.get_experiment_by_name(dl["experiment_name"])
@@ -264,7 +267,9 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--stage", choices=["select", "walk-forward", "holdout"], required=True)
     parser.add_argument("--force-holdout", action="store_true")
+    add_instrument_argument(parser)
     args = parser.parse_args()
+    set_instrument(args.instrumento)
     {"select": run_select, "walk-forward": run_walk_forward}.get(args.stage, lambda: run_holdout(args.force_holdout))()
 
 
