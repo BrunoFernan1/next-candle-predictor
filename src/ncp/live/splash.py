@@ -5,6 +5,8 @@ scripts\\open_app.bat (atalho "Next Candle"):
   `pythonw -m ncp.live.splash` -> mostra a splash enquanto o servidor carrega. As etapas vêm de data/app_inicio.json
   (gravado pelo servidor, ncp.live.startup.Progress). Quando o servidor responde em /api/meta, abre o navegador e
   fecha. Se o servidor falhar ou for encerrado no meio do carregamento, mostra o erro e um botão "Fechar".
+  `--sem-navegador` (botão "Reiniciar app", ncp.live.restart): igual, mas não abre o navegador (a página aberta
+  recarrega sozinha).
 Só biblioteca padrão e ncp.config: a janela aparece sem esperar as bibliotecas pesadas do app.
 """
 import argparse
@@ -104,13 +106,17 @@ def open_browser(port: int) -> None:
     webbrowser.open(f"http://localhost:{port}")
 
 
+def ready_step(browser: bool) -> str:
+    return "Abrindo o navegador…" if browser else "Pronto: a página do app recarrega sozinha"
+
+
 # ------------------------------------------------------------------ janela
 class Splash:
-    def __init__(self, root, port: int, path: Path = PROGRESS_FILE):
+    def __init__(self, root, port: int, path: Path = PROGRESS_FILE, browser: bool = True):
         import tkinter as tk
         from tkinter import font as tkfont
 
-        self.tk, self.root, self.port, self.path = tk, root, port, path
+        self.tk, self.root, self.port, self.path, self.browser = tk, root, port, path, browser
         self.state: dict | None = None
         self.finished = False
         self.server_up = threading.Event()
@@ -209,9 +215,10 @@ class Splash:
     def ready(self) -> None:
         self.finished = True
         state = self.state or {}
-        self.state = {**state, "etapa": "Abrindo o navegador…", "passo": state.get("total") or 0}
+        self.state = {**state, "etapa": ready_step(self.browser), "passo": state.get("total") or 0}
         self.render()
-        open_browser(state.get("porta") or self.port)
+        if self.browser:
+            open_browser(state.get("porta") or self.port)
         self.root.after(CLOSE_AFTER_MS, self.root.destroy)
 
     def fail(self, message: str | None) -> None:
@@ -258,11 +265,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Splash screen do app ao vivo.")
     parser.add_argument("--se-rodando", action="store_true",
                         help="Só checa: se o app já responde, abre o navegador e sai com 0; senão sai com 1.")
+    parser.add_argument("--sem-navegador", action="store_true",
+                        help="Não abre o navegador (reinício pelo botão do app: a página recarrega sozinha).")
     args = parser.parse_args()
     port = get_settings()["live"]["port"]
     if args.se_rodando:
         if app_responds(port):
-            open_browser(port)
+            if not args.sem_navegador:
+                open_browser(port)
             sys.exit(0)
         sys.exit(1)
 
@@ -275,7 +285,7 @@ def main() -> None:
 
     root = tk.Tk()
     root.title(APP_NAME)
-    Splash(root, port)
+    Splash(root, port, browser=not args.sem_navegador)
     root.mainloop()
 
 

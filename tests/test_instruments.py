@@ -117,7 +117,7 @@ def test_app_serves_each_instrument(two, engine):
         assert client.get("/api/candles").json()["candles"][-1]["close"] != pytest.approx(last)
         assert client.get("/api/status").json()["model"]["ok"] is True
         assert client.get(f"/api/status?instrumento={OTHER}").json()["model"] == {
-            "ok": False, "error": "Este ativo não tem modelo de direção."}
+            "ok": False, "error": "Este ativo não tem modelo de direção.", "disabled": True}
         assert client.get(f"/api/candle_predictions?instrumento={OTHER}").json()["predictions"] == []
         assert client.get("/api/meta?instrumento=nao_existe").status_code == 404
         with client.websocket_connect(f"/ws?instrumento={OTHER}") as ws:

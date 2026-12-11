@@ -18,7 +18,6 @@ def structure_rows(bronze_df: pd.DataFrame, limit: int) -> dict:
                         cfg["brooks"]["reversal_min_tail"], cfg["brooks"]["reversal_close_zone"])
     mc = micro_channel_features(df)
     pb = pullback_counts(df)
-    ema = df["close"].ewm(span=cfg["moving_averages"]["ema"], adjust=False).mean()
 
     # micro canal: marca a ÚLTIMA barra do canal (a seguinte é o 1º pullback)
     bull_end = mc["mc_bull_break_after"].shift(-1).fillna(0)
@@ -35,7 +34,6 @@ def structure_rows(bronze_df: pd.DataFrame, limit: int) -> dict:
             "reversal": int(bars["bar_reversal"][i]),
             "pattern": "ioi" if bars["bar_ioi"][i] else "ii" if bars["bar_ii"][i] else "oo" if bars["bar_oo"][i] else None,
             "ema_gap": None if np.isnan(bars["bar_ema_gap_bars"][i]) else int(bars["bar_ema_gap_bars"][i]),
-            "ema": float(ema[i]),
         })
     ends = pd.concat([mc["mc_bull_break_after"], mc["mc_bear_break_after"]])
     ends = ends[ends > 0]

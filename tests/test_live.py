@@ -160,3 +160,30 @@ def test_api_endpoints(engine, market):
         with client.websocket_connect("/ws") as ws:
             assert ws.receive_json()["type"] == "status"
         assert client.get("/static/vendor/lightweight-charts.standalone.production.js").status_code == 200
+
+
+def test_chart_candles_carry_the_moving_averages_of_the_whole_history(engine, market):
+    """EMA/SMA pelo fechamento lendo só o trecho do gráfico + aquecimento = as da série inteira."""
+    from ncp.config import get_settings
+    from ncp.live.feed import chart_candles
+
+    bronze.ensure_table(engine, "bronze_ger40_h1")
+    bronze.upsert(engine, "bronze_ger40_h1", market, "Ger40", "H1")
+    full = market.sort_values("datetime").reset_index(drop=True)
+    ema = full["close"].ewm(span=20, adjust=False).mean()
+    sma = full["close"].rolling(200).mean()
+    rows = chart_candles(engine, "bronze_ger40_h1", 30, 20, 200, 60)        # aquecimento < sma: lê sma candles a mais
+    assert [r["time"] for r in rows] == full["datetime"].dt.strftime("%Y-%m-%d %H:%M:%S").tolist()[-30:]
+    assert [r["sma"] for r in rows] == pytest.approx(sma.tolist()[-30:], abs=1e-9)
+    # EMA: a diferença do ponto de partida cai (1 - 2/21) por candle; depois de 200, ~1e-9 dela (relativa ~1e-12)
+    assert [r["ema"] for r in rows] == pytest.approx(ema.tolist()[-30:], rel=1e-10)
+    first = chart_candles(engine, "bronze_ger40_h1", len(full), 20, 200, 500)   # lê a série inteira: EMA exata
+    assert [r["ema"] for r in first][19:] == pytest.approx(ema.tolist()[19:], abs=1e-9)
+    assert first[0]["ema"] is None and first[18]["ema"] is None and first[19]["ema"] is not None   # como nas features
+    assert first[198]["sma"] is None and first[199]["sma"] == pytest.approx(sma[199])
+    app = create_app(start_feed=False, model=fake_model(), engine=engine)
+    with TestClient(app) as client:
+        ma = get_settings()["features"]["moving_averages"]
+        assert client.get("/api/meta").json()["moving_averages"] == {"ema": ma["ema"], "sma": ma["sma"]}
+        c = client.get("/api/candles?limit=5").json()["candles"]
+        assert c[-1]["ema"] == pytest.approx(full["close"].ewm(span=ma["ema"], adjust=False).mean().iloc[-1])

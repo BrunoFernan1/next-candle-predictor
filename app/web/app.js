@@ -1,4 +1,7 @@
-/* Next Candle — front-end do app ao vivo (somente visualização; nenhuma ordem é enviada). */
+/* Next Candle — front-end do app ao vivo (somente visualização; nenhuma ordem é enviada).
+   Guia Gráfico: o gráfico ocupa o cartão inteiro (sem volume e sem textos acima); os detalhes de um candle aparecem numa
+   caixa flutuante sob o cursor e as camadas (previsões, estrutura) num menu. À direita, o painel de decisão: o que está
+   acontecendo agora, o próximo candle (preço em destaque), a direção com o veredito do modelo e o histórico. */
 (() => {
   "use strict";
   const LWC = window.LightweightCharts;
@@ -7,11 +10,12 @@
     surface: css("--surface"), text: css("--text-secondary"), muted: css("--muted"), grid: css("--grid"),
     axis: css("--axis"), up: css("--up"), down: css("--down"), good: css("--good"), critical: css("--critical"),
     ghostLine: css("--ghost-line"), ghostWash: css("--ghost-wash"), ghostWashPast: css("--ghost-wash-past"),
+    ema: css("--ema"), sma: css("--sma"),
   };
   const $ = (id) => document.getElementById(id);
+  const { esc, info } = window.NCP;
 
   const nf2 = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const nf0 = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 0 });
   const nf1 = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const pct = (p) => `${(p * 100).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
   const pad = (n) => String(n).padStart(2, "0");
@@ -20,18 +24,26 @@
   const toTs = (s) => { const [d, t] = s.split(" "); const [Y, M, D] = d.split("-").map(Number); const [h, m, sec] = t.split(":").map(Number); return Date.UTC(Y, M - 1, D, h, m, sec) / 1000; };
   const fmtTs = (ts, withYear = false) => { const d = new Date(ts * 1000); return `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)}${withYear ? "/" + d.getUTCFullYear() : ""} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
   const fmtStr = (s, withYear) => fmtTs(toTs(s), withYear);
-
-  const HORIZON_NAME = { 1: "Próximo candle", 2: "Em 2 candles", 3: "Em 3 candles" };
+  const hm = (ts) => { const d = new Date(ts * 1000); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
+  const tfMinutes = () => state.meta?.timeframe_minutes ?? 60;
   const fmtMinutes = (m) => (m % 60 === 0 ? `${m / 60}h` : m > 60 ? `${Math.floor(m / 60)}h${pad(m % 60)}` : `${m}min`);
-  const horizonLabel = (n) => [HORIZON_NAME[n] || `Em ${n} candles`, `+${fmtMinutes(n * (state.meta?.timeframe_minutes ?? 60))}`];
   const STATUS = {
-    acerto: { glyph: "✓", cls: "good", color: () => C.good, label: "acerto" },
-    erro: { glyph: "✗", cls: "bad", color: () => C.critical, label: "erro" },
-    pendente: { glyph: "●", cls: "pending", color: () => C.muted, label: "pendente" },
-    sem_target: { glyph: "–", cls: "none", color: () => C.muted, label: "sem resultado (fim de semana)" },
+    acerto: { glyph: "✓", cls: "good", label: "acerto" },
+    erro: { glyph: "✗", cls: "bad", label: "erro" },
+    pendente: { glyph: "●", cls: "pending", label: "pendente" },
+    sem_target: { glyph: "–", cls: "none", label: "sem resultado (fim de semana)" },
   };
+  const statusOf = (h) => STATUS[h.status] || STATUS.pendente;
+  const store = {
+    get: (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+    set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* sem storage */ } },
+  };
+  // preferência salva com tipo inesperado (outra versão do app, edição manual) volta ao padrão em vez de quebrar a página
+  const savedBool = (k, d) => { const v = store.get(k, d); return typeof v === "boolean" ? v : d; };
+  const savedList = (k, d) => { const v = store.get(k, d); return Array.isArray(v) && v.every((x) => typeof x === "string") ? v : d; };
 
-  const state = { meta: null, status: null, bars: new Map(), predictions: [], predByTime: new Map(), clockOffset: null };
+  const state = { meta: null, status: null, bars: new Map(), avg: new Map(), times: [], predictions: [], predByTime: new Map(),
+    clockOffset: null, ws: "connecting", nextClose: null, restart: null };
 
   // ------------------------------------------------------------------ gráfico
   const chart = LWC.createChart($("chart"), {
@@ -40,7 +52,7 @@
     grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
     crosshair: { mode: LWC.CrosshairMode.Normal,
       vertLine: { color: C.axis, labelBackgroundColor: "#383835" }, horzLine: { color: C.axis, labelBackgroundColor: "#383835" } },
-    rightPriceScale: { borderColor: C.axis, scaleMargins: { top: 0.08, bottom: 0.24 } },
+    rightPriceScale: { borderColor: C.axis, scaleMargins: { top: 0.08, bottom: 0.06 } },
     timeScale: { borderColor: C.axis, timeVisible: true, secondsVisible: false, rightOffset: 6, barSpacing: 9 },
     localization: { locale: "pt-BR", timeFormatter: (t) => fmtTs(t, true), priceFormatter: (p) => nf2.format(p) },
   });
@@ -48,72 +60,125 @@
     upColor: C.up, downColor: C.down, borderUpColor: C.up, borderDownColor: C.down, wickUpColor: C.up, wickDownColor: C.down,
     priceLineColor: C.muted, priceLineStyle: 2,
   });
-  const volume = chart.addSeries(LWC.HistogramSeries, { priceScaleId: "vol", priceFormat: { type: "volume" }, lastValueVisible: false, priceLineVisible: false });
-  chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
   const markers = LWC.createSeriesMarkers(candles, []);
   const structMarkers = LWC.createSeriesMarkers(candles, []);
-  const emaLine = chart.addSeries(LWC.LineSeries, { color: C.text, lineWidth: 1, priceLineVisible: false,
-    lastValueVisible: false, crosshairMarkerVisible: false, visible: false });
+  // médias pelo fechamento (períodos do settings.toml, via /api/meta); valores dos fechados vêm do servidor
+  const lineOpts = { priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: false };
+  const avgLines = { ema: chart.addSeries(LWC.LineSeries, { ...lineOpts, color: C.ema, lineWidth: 1 }),
+                     sma: chart.addSeries(LWC.LineSeries, { ...lineOpts, color: C.sma, lineWidth: 2 }) };
 
-  const volColor = (b) => (b.close >= b.open ? "rgba(57,135,229,0.35)" : "rgba(230,103,103,0.35)");
-  function toBar(c) { return { time: toTs(c.time), open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume }; }
+  function toBar(c) { return { time: toTs(c.time), open: c.open, high: c.high, low: c.low, close: c.close }; }
   function upsertBar(c) {
     const b = toBar(c);
-    const last = state.lastTime ?? 0;
+    const last = state.times[state.times.length - 1] ?? 0;
     if (b.time < last) return;   // a série só aceita atualizar o último candle ou anexar
+    if (b.time > last) state.times.push(b.time);
     state.bars.set(b.time, b);
-    candles.update({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close });
-    volume.update({ time: b.time, value: b.volume, color: volColor(b) });
-    state.lastTime = b.time;
-    if (!state.hovering) showReadout(b.time);
+    candles.update(b);
+    formingAverages(b.time);
   }
   function setAllBars(list) {
     const bars = list.map(toBar);
     state.bars = new Map(bars.map((b) => [b.time, b]));
-    candles.setData(bars.map(({ volume: _v, ...o }) => o));
-    volume.setData(bars.map((b) => ({ time: b.time, value: b.volume, color: volColor(b) })));
-    state.lastTime = bars.length ? bars[bars.length - 1].time : 0;
-    showReadout(state.lastTime);
+    state.times = bars.map((b) => b.time);
+    state.avg = new Map(list.filter((c) => c.ema !== undefined).map((c) => [toTs(c.time), { ema: c.ema, sma: c.sma }]));
+    candles.setData(bars);
+    for (const k of ["ema", "sma"]) {
+      avgLines[k].setData(state.times.filter((t) => state.avg.get(t)?.[k] != null).map((t) => ({ time: t, value: state.avg.get(t)[k] })));
+    }
+    const lastT = state.times[state.times.length - 1];
+    if (lastT !== undefined && !state.avg.has(lastT)) formingAverages(lastT);
+  }
+  // candle em formação: valor provisório das médias com o fechamento atual (some quando o candle fecha e o servidor
+  // manda os valores finais). EMA: a·c + (1−a)·EMA anterior; SMA: SMA anterior + (c − fechamento de n candles atrás)/n.
+  function formingAverages(time) {
+    const ma = state.meta?.moving_averages, i = state.times.indexOf(time);
+    const prev = i > 0 ? state.avg.get(state.times[i - 1]) : null;
+    if (!ma || !prev || (state.avg.has(time) && !state.avg.get(time).provisional)) return;
+    const c = state.bars.get(time).close, old = i >= ma.sma ? state.bars.get(state.times[i - ma.sma]) : null;
+    const a = 2 / (ma.ema + 1);
+    const v = { provisional: true, ema: prev.ema == null ? null : a * c + (1 - a) * prev.ema,
+                sma: prev.sma == null || !old ? null : prev.sma + (c - old.close) / ma.sma };
+    state.avg.set(time, v);
+    for (const k of ["ema", "sma"]) if (v[k] != null) avgLines[k].update({ time, value: v[k] });
   }
 
-  // ------------------------------------------------------------------ leitura sob o cursor
-  function showReadout(time) {
+  // ------------------------------------------------------------------ caixa flutuante sob o cursor
+  const section = (title, rows) => (rows.length ? `<div class="tip-sec">${title}</div>${rows.join("")}` : "");
+  function tipHtml(time) {
     const b = state.bars.get(time);
-    if (!b) return;
-    const prev = state.bars.get([...state.bars.keys()].filter((t) => t < time).pop());
+    if (!b) return null;
+    const i = state.times.indexOf(time), prev = i > 0 ? state.bars.get(state.times[i - 1]) : null;
     const chg = prev ? (b.close / prev.close - 1) * 100 : null;
-    $("ro-time").textContent = fmtTs(time, true);
-    $("ro-o").textContent = nf2.format(b.open);
-    $("ro-h").textContent = nf2.format(b.high);
-    $("ro-l").textContent = nf2.format(b.low);
-    $("ro-c").textContent = nf2.format(b.close);
-    $("ro-chg").textContent = chg === null ? "—" : `${chg >= 0 ? "+" : ""}${chg.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%`;
-    $("ro-v").textContent = nf0.format(b.volume);
-    showStructure(time);
-    showShape(time);
-    const p = state.predByTime.get(time);
-    const box = $("ro-pred");
-    if (p) {
-      box.hidden = false;
-      box.innerHTML = `<span>Previsão feita neste candle (v${p.model_version}):</span>` + p.horizons.map((h) => {
-        const up = h.prob_up > 0.5, st = STATUS[h.status] || STATUS.pendente;
-        return `<span>+${h.n}: <b style="color:${up ? C.up : C.down}">${up ? "▲" : "▼"}</b> ${pct(h.prob_up)} <span style="color:${st.color()}">${st.glyph}</span> ${st.label}</span>`;
-      }).join("");
-    } else box.hidden = true;
+    const chgTxt = chg === null ? "" : `${chg >= 0 ? "+" : "−"}${Math.abs(chg).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+    let h = `<div class="tip-head"><span>${fmtTs(time, true)}</span><span class="tip-chg">${chgTxt}</span></div>
+      <div class="tip-ohlc"><span><b>${nf2.format(b.open)}</b>abertura</span><span><b>${nf2.format(b.high)}</b>máxima</span>
+      <span><b>${nf2.format(b.low)}</b>mínima</span><span><b>${nf2.format(b.close)}</b>fechamento</span></div>`;
+    const av = state.avg.get(time), ma = state.meta?.moving_averages;
+    const avRows = ma && av ? ["ema", "sma"].filter((k) => avg.on.has(k) && av[k] != null)
+      .map((k) => `<span><i class="k-line${k === "sma" ? " sma" : ""}"></i>${k.toUpperCase()}${ma[k]} <b>${nf2.format(av[k])}</b></span>`) : [];
+    if (avRows.length) h += `<div class="tip-avg">${avRows.join("")}</div>`;
+    const p = layers.dir ? state.predByTime.get(time) : null;
+    if (p) h += section(`Direção prevista neste candle (v${p.model_version})`, p.horizons.map((x) => {
+      const up = x.prob_up > 0.5, st = statusOf(x);
+      return `<div class="tip-row"><span class="tip-k">+${x.n}</span><span class="h-arrow ${up ? "up" : "down"}">${up ? "▲" : "▼"}</span>`
+        + `<b>${pct(up ? x.prob_up : 1 - x.prob_up)}</b> ${up ? "alta" : "baixa"}<span class="st ${st.cls}">${st.glyph} ${st.label}</span></div>`;
+    }));
+    const sr = shape.on.size ? shapeRows(i) : [];
+    if (sr.length) h += `<div class="tip-sec">Faixas previstas para este candle (80%)</div><table class="tip-table"><thead><tr><th></th><th>máxima</th><th>mínima</th></tr></thead><tbody>${sr.join("")}</tbody></table>`;
+    return h;
   }
-  chart.subscribeCrosshairMove((param) => {
-    state.hovering = Boolean(param.time);
-    showReadout(param.time ?? state.lastTime);
-  });
+  window.NCP.crosshairTip(chart, $("chart"), $("tip"), (param) => tipHtml(param.time));
+
+  // ------------------------------------------------------------------ camadas (menu)
+  const layers = { dir: savedBool("ncp.dir", true) };
+  // médias ligadas por padrão (chave própria: vale também para quem já tinha camadas de estrutura salvas)
+  const avg = { on: new Set(savedList("ncp.ma", ["ema", "sma"])) };
+  const struct = { rows: [], byTime: new Map(), on: new Set(savedList("ncp.struct", []).filter((k) => k !== "ema")), loaded: false };
+  const shape = { list: [], byCandle: new Map(), on: new Set(savedList("ncp.shape", ["next", "past"])), lines: [] };
+  // "Faixas anteriores" passou a vir ligada (2026-12-11): liga UMA vez também para quem já tinha a preferência salva;
+  // depois vale o que o usuário escolher no menu
+  if (!savedBool("ncp.shape_past_padrao", false)) {
+    shape.on.add("past");
+    store.set("ncp.shape", [...shape.on]);
+    store.set("ncp.shape_past_padrao", true);
+  }
+  window.NCP.popover($("layers-btn"), $("layers-pop"));
+  function syncLayerInputs() {
+    document.querySelectorAll("input[data-layer]").forEach((x) => { x.checked = Boolean(layers[x.dataset.layer]); });
+    document.querySelectorAll("input[data-k]").forEach((x) => { x.checked = struct.on.has(x.dataset.k); });
+    document.querySelectorAll("input[data-s]").forEach((x) => { x.checked = shape.on.has(x.dataset.s); });
+    document.querySelectorAll("input[data-ma]").forEach((x) => { x.checked = avg.on.has(x.dataset.ma); });
+    for (const k of ["ema", "sma"]) avgLines[k].applyOptions({ visible: avg.on.has(k) });
+    const n = Number(layers.dir) + avg.on.size + struct.on.size + shape.on.size;
+    $("layers-btn").dataset.count = n;
+  }
+  document.querySelectorAll("input[data-layer]").forEach((x) => x.addEventListener("change", () => {
+    layers[x.dataset.layer] = x.checked;
+    store.set("ncp.dir", layers.dir);
+    renderMarkers();
+    syncLayerInputs();
+  }));
+  document.querySelectorAll("input[data-ma]").forEach((x) => x.addEventListener("change", () => {
+    if (x.checked) avg.on.add(x.dataset.ma); else avg.on.delete(x.dataset.ma);
+    store.set("ncp.ma", [...avg.on]);
+    syncLayerInputs();
+  }));
+  document.querySelectorAll("input[data-k]").forEach((x) => x.addEventListener("change", () => {
+    if (x.checked) struct.on.add(x.dataset.k); else struct.on.delete(x.dataset.k);
+    store.set("ncp.struct", [...struct.on]);
+    if (!struct.loaded) loadStructure().catch((e) => console.error(e)); else renderStructure();
+    syncLayerInputs();
+  }));
+  document.querySelectorAll("input[data-s]").forEach((x) => x.addEventListener("change", () => {
+    if (x.checked) shape.on.add(x.dataset.s); else shape.on.delete(x.dataset.s);
+    store.set("ncp.shape", [...shape.on]);
+    renderShape();
+    syncLayerInputs();
+  }));
 
   // ------------------------------------------------------------------ estrutura (Brooks): conferência das regras
-  const struct = { rows: [], byTime: new Map(), on: new Set(), loaded: false };
-  try { JSON.parse(localStorage.getItem("ncp.struct") || "[]").forEach((k) => struct.on.add(k)); } catch { /* sem storage */ }
-  const saveStruct = () => { try { localStorage.setItem("ncp.struct", JSON.stringify([...struct.on])); } catch { /* sem storage */ } };
-
   function renderStructure() {
-    document.querySelectorAll(".tg[data-k]").forEach((b) => b.setAttribute("aria-pressed", String(struct.on.has(b.dataset.k))));
-    emaLine.applyOptions({ visible: struct.on.has("ema") });
     const ms = [], on = (k) => struct.on.has(k), min = Number($("mc-min").value) || 1;
     for (const r of struct.rows) {
       const time = toTs(r.time);
@@ -126,40 +191,15 @@
       if (on("rev") && r.reversal) ms.push({ time, position: r.reversal > 0 ? "belowBar" : "aboveBar", shape: "circle", size: 0.4, color: r.reversal > 0 ? C.up : C.down, text: r.reversal > 0 ? "R↑" : "R↓" });
     }
     structMarkers.setMarkers(ms);
-    if (!state.hovering) showReadout(state.lastTime);
   }
-
-  function showStructure(time) {
-    const box = $("ro-struct"), r = struct.byTime.get(time);
-    if (!struct.on.size || !r) { box.hidden = true; return; }
-    const parts = [`<span>Estrutura:</span>`];
-    if (r.swing) parts.push(`<span><b>${r.swing === "topo" ? "Topo" : "Fundo"} de swing</b> (conhecido no fechamento da barra seguinte)</span>`);
-    if (r.h) parts.push(`<span>sinal <b>H${r.h}</b></span>`);
-    if (r.l) parts.push(`<span>sinal <b>L${r.l}</b></span>`);
-    parts.push(`<span>contagem H <b>${r.h_count}</b> · L <b>${r.l_count}</b></span>`);
-    parts.push(`<span>micro canal ↑ <b>${r.mc_bull}</b> · ↓ <b>${r.mc_bear}</b> barras</span>`);
-    if (r.ema_gap !== null) parts.push(`<span>gap da EMA20 <b>${r.ema_gap === 0 ? "toca a média" : `${Math.abs(r.ema_gap)} barra(s) ${r.ema_gap > 0 ? "acima" : "abaixo"}`}</b></span>`);
-    if (r.reversal) parts.push(`<span>reversão <b>${r.reversal > 0 ? "de alta" : "de baixa"}</b></span>`);
-    if (r.pattern) parts.push(`<span><b>${r.pattern}</b></span>`);
-    box.innerHTML = parts.join("");
-    box.hidden = false;
-  }
-
   async function loadStructure() {
     const d = await getJSON(`/api/structure?limit=${state.bars.size || 500}`);
     struct.rows = d.rows;
     struct.byTime = new Map(d.rows.map((r) => [toTs(r.time), r]));
     if (!struct.loaded && !$("mc-min").value) $("mc-min").value = d.mc_default_min;
     struct.loaded = true;
-    emaLine.setData(d.rows.map((r) => ({ time: toTs(r.time), value: r.ema })));
     renderStructure();
   }
-  document.querySelectorAll(".tg[data-k]").forEach((b) => b.addEventListener("click", () => {
-    const k = b.dataset.k;
-    if (struct.on.has(k)) struct.on.delete(k); else struct.on.add(k);
-    saveStruct();
-    if (!struct.loaded) loadStructure().catch((e) => console.error(e)); else renderStructure();
-  }));
   $("mc-min").addEventListener("input", renderStructure);
 
   // ------------------------------------------------------------------ formato do candle (faixas previstas)
@@ -206,8 +246,6 @@
   }
   const shapeBands = new ShapeBands();
   candles.attachPrimitive(shapeBands);
-  const shape = { list: [], byCandle: new Map(), on: new Set(["next"]), lines: [] };
-  try { const saved = localStorage.getItem("ncp.shape"); if (saved) shape.on = new Set(JSON.parse(saved)); } catch { /* sem storage */ }
 
   // pontos em relação ao fechamento: máxima acima (+), mínima abaixo (−). Em t+2/t+3 a máxima pode ficar abaixo
   // do fechamento (preço caiu) e a mínima acima (preço subiu): o sinal mostrado é o do valor real.
@@ -215,6 +253,9 @@
   const outOf = (p, comp, n) => p.outputs.find((o) => o.component === comp && o.n === n);
   const usable = (o) => Boolean(o && o.aprovada && o.valido);
   const horizonsOf = (p) => [...new Set(p.outputs.map((o) => o.n))].sort((a, b) => a - b);
+  const priceRange = (o) => { const [a, b] = [o.levels[0], o.levels[2]].sort((x, y) => x - y); return `${nf1.format(a)} – ${nf1.format(b)}`; };
+  const insideBand = (o) => o.real_pct >= o.pct[0] && o.real_pct <= o.pct[2];   // real dentro da faixa de 80%
+  const whyNot = (o) => (!o ? "" : !o.aprovada ? "não aprovada no holdout" : !o.valido ? "cairia na semana seguinte" : "");
   function currentShape() {
     const s = state.status, lp = s?.latest_candle_prediction;
     return lp && s.mt5_ok && s.last_closed === lp.candle_datetime ? lp : null;
@@ -224,7 +265,6 @@
     return usable(hi) && usable(lo) ? { time: toTs(p.candle_datetime), n, hi: hi.levels, lo: lo.levels, kind } : null;
   }
   function renderShape() {
-    document.querySelectorAll(".tg[data-s]").forEach((b) => b.setAttribute("aria-pressed", String(shape.on.has(b.dataset.s))));
     const cur = currentShape(), items = [];
     if (shape.on.has("past")) shape.list.filter((p) => !cur || p.candle_datetime !== cur.candle_datetime)
       .forEach((p) => items.push(shapeItem(p, 1, "past")));   // só t+1: as outras se sobreporiam no mesmo candle
@@ -237,95 +277,46 @@
       shape.lines = [["máx", hi.levels[1]], ["mín", lo.levels[1]]].map(([title, price]) => candles.createPriceLine({
         price, title, color: C.muted, lineVisible: false, axisLabelVisible: true, axisLabelColor: "#383835", axisLabelTextColor: C.ghostLine }));
     }
-    renderShapeCard(cur);
+    renderPrediction();
   }
 
-  function showShape(time) {
-    const box = $("ro-shape");
-    if (!shape.on.size) { box.hidden = true; return; }
-    const times = [...state.bars.keys()], i = times.indexOf(time), cur = currentShape();
+  // faixas previstas 1, 2 e 3 candles antes para o candle na posição i (caixa flutuante)
+  function shapeRows(i) {
+    const cur = currentShape(), rows = [];
     const predAt = (t) => shape.byCandle.get(t) ?? (cur && toTs(cur.candle_datetime) === t ? cur : null);
-    const range = (o, sign) => `${signed(o.points[0], sign)} a ${signed(o.points[2], sign)} (${signed(o.points[1], sign)})`;
     const check = (o) => {
       if (o.status !== "resolvido") return "";
-      const inside = o.real_pct >= o.pct[0] && o.real_pct <= o.pct[2];
-      return ` <span class="${inside ? "in" : "out"}">${inside ? "✓" : "✗"}</span>`;
+      const inside = insideBand(o);
+      return ` <span class="st ${inside ? "good" : "bad"}" title="${inside ? "dentro da faixa" : "fora da faixa"}">${inside ? "✓" : "✗"}</span>`;
     };
-    const parts = [];
     for (let n = 1; n <= 3 && i - n >= 0; n++) {
-      const p = predAt(times[i - n]);
+      const p = predAt(state.times[i - n]);
       if (!p) continue;
       const hi = outOf(p, "maxima", n), lo = outOf(p, "minima", n);
       if (!usable(hi) || !usable(lo)) continue;
-      const amp = outOf(p, "amplitude", n);
-      const ampTxt = usable(amp) ? ` · amplitude ${nf1.format(amp.points[0])} a ${nf1.format(amp.points[2])}${check(amp)}` : "";
-      parts.push(`<span>prevista ${n === 1 ? "1 candle" : `${n} candles`} antes (${fmtStr(p.candle_datetime)}, v${p.model_version}): `
-        + `máx <b>${range(hi, 1)}</b>${check(hi)} · mín <b>${range(lo, -1)}</b>${check(lo)}${ampTxt} pts</span>`);
+      rows.push(`<tr><th>${n} antes</th><td><b>${priceRange(hi)}</b>${check(hi)}</td><td><b>${priceRange(lo)}</b>${check(lo)}</td></tr>`);
     }
-    if (!parts.length) { box.hidden = true; return; }
-    box.innerHTML = `<span>Faixas previstas para este candle (80%, mediana entre parênteses):</span>` + parts.join("");
-    box.hidden = false;
-  }
-
-  function renderShapeCard(cur) {
-    const m = state.status?.candle_model, body = $("shape-body");
-    $("shape-title").textContent = (m?.horizons?.length ?? 1) > 1 ? "Próximos candles" : "Próximo candle";
-    if (!m?.ok) {
-      $("shape-sub").textContent = "indisponível";
-      body.innerHTML = emptyState(m?.error ?? "Modelo do formato do candle não carregado.");
-      return;
-    }
-    if (!cur) {
-      const last = shape.list[shape.list.length - 1];
-      $("shape-sub").textContent = "sem previsão para o candle atual";
-      body.innerHTML = emptyState(state.status?.candle_note ?? noPredictionReason(state.status),
-        last ? `Última previsão: candle das ${fmtStr(last.candle_datetime)}.` : "");
-      return;
-    }
-    $("shape-sub").textContent = `candle das ${fmtStr(cur.candle_datetime)} · v${cur.model_version}`;
-    const hs = horizonsOf(cur);
-    const cell = (comp, n, sign) => {
-      const o = outOf(cur, comp, n);
-      if (!o) return `<td class="sc-none">—</td>`;
-      if (!o.aprovada) return `<td class="sc-none" title="Não venceu todas as linhas de base no holdout: não é mostrada">—<small>não aprovada</small></td>`;
-      if (!o.valido) return `<td class="sc-none" title="O candle cairia na semana seguinte (o modelo não foi treinado para isso)">—<small>fim de semana</small></td>`;
-      const fmt = (v) => (sign ? signed(v, sign) : nf1.format(v));
-      return `<td><b>${fmt(o.points[1])}</b>${o.levels ? `<small>${nf1.format(o.levels[1])}</small>` : ""}<small>${fmt(o.points[0])} a ${fmt(o.points[2])}</small></td>`;
-    };
-    const row = (comp, label, sub, sign) => `<tr><th scope="row">${label}<small>${sub}</small></th>${hs.map((n) => cell(comp, n, sign)).join("")}</tr>`;
-    const outs = m.outputs ?? [], approved = m.approved_outputs ?? outs;
-    const notApproved = outs.filter((o) => !approved.includes(o));
-    body.innerHTML = `<table class="shape-table"><thead><tr><th></th>${hs.map((n) => `<th>${n === 1 ? "Próximo" : `+${n}`}</th>`).join("")}</tr></thead><tbody>`
-      + row("maxima", "Máxima", "pts em relação ao fech.", 1) + row("minima", "Mínima", "pts em relação ao fech.", -1)
-      + row("amplitude", "Amplitude", "pts (máx − mín)", 0) + "</tbody></table>"
-      + (m.proven_edge ? `<span class="badge good" title="Treinado até ${m.trained_until}"><span class="b-ico">✓</span>Venceu as linhas de base no holdout</span>`
-        : notApproved.length < outs.length
-          ? `<span class="badge good" title="Não aprovada(s) e não mostrada(s): ${notApproved.join(", ")}. Treinado até ${m.trained_until}"><span class="b-ico">✓</span>As saídas mostradas venceram as linhas de base no holdout</span>`
-          : `<span class="badge"><span class="b-dot"></span>Sem vantagem comprovada</span>`);
+    return rows;
   }
 
   const loadShape = () => getJSON("/api/candle_predictions").then((d) => {
     shape.list = d.predictions;
     shape.byCandle = new Map(d.predictions.map((p) => [toTs(p.candle_datetime), p]));
     renderShape();
-    if (!state.hovering) showReadout(state.lastTime);
   });
-  document.querySelectorAll(".tg[data-s]").forEach((b) => b.addEventListener("click", () => {
-    const k = b.dataset.s;
-    if (shape.on.has(k)) shape.on.delete(k); else shape.on.add(k);
-    try { localStorage.setItem("ncp.shape", JSON.stringify([...shape.on])); } catch { /* sem storage */ }
-    renderShape();
-    if (!state.hovering) showReadout(state.lastTime);
-  }));
 
-  // ------------------------------------------------------------------ previsões
+  // ------------------------------------------------------------------ direção
   const topBand = () => Math.min(...(state.meta?.coverage_bands ?? [0.1]));
   function setPredictions(list) {
     state.predictions = list;
     state.predByTime = new Map(list.map((p) => [toTs(p.candle_datetime), p]));
-    // Um marcador por candle (consolida os horizontes na faixa mais confiante para não amontoar)
+    renderMarkers();
+    renderPrediction();
+  }
+  // Uma seta por candle, só nas previsões da faixa mais confiante; cor = resultado (detalhes na caixa flutuante)
+  function renderMarkers() {
     const ms = [];
-    for (const p of list) {
+    if (layers.dir) for (const p of state.predictions) {
       const top = p.horizons.filter((h) => h.band !== null && h.band <= topBand() + 1e-9);
       if (!top.length) continue;
       const dirs = new Set(top.map((h) => h.prob_up > 0.5));
@@ -333,107 +324,335 @@
       const color = statuses.size === 1 && statuses.has("acerto") ? C.good
         : statuses.size === 1 && statuses.has("erro") ? C.critical : C.muted;
       const up = dirs.size === 1 ? [...dirs][0] : null;
-      ms.push({
-        time: toTs(p.candle_datetime), color, size: 1,
-        position: up === false ? "aboveBar" : "belowBar",
-        shape: up === null ? "circle" : up ? "arrowUp" : "arrowDown",
-        text: top.map((h) => { const g = (STATUS[h.status] || STATUS.pendente).glyph; return `+${h.n}${g === "●" ? "" : g}`; }).join(" "),
-      });
+      ms.push({ time: toTs(p.candle_datetime), color, size: 1, position: up === false ? "aboveBar" : "belowBar",
+        shape: up === null ? "circle" : up ? "arrowUp" : "arrowDown" });
     }
     ms.sort((a, b) => a.time - b.time);
     markers.setMarkers(ms);
-    renderHistory();
-    renderLatest();
   }
 
-  function bandBadge(band) {
-    if (band === null || band === undefined) return `<span class="badge"><span class="b-dot"></span>Confiança baixa · fora das faixas</span>`;
-    const top = band <= topBand() + 1e-9;
-    return `<span class="badge ${top ? "top" : ""}"><span class="b-dot"></span>Entre as ${Math.round(band * 100)}% mais confiantes</span>`;
+  // ------------------------------------------------------------------ previsão: um bloco (direção + formato do candle)
+  // Linhas = próximos candles (Próximo, +2, +3); colunas = Direção | Máxima | Mínima | Amplitude. Faixa de 80% e
+  // distância até o fechamento ao passar o mouse (NCP.hoverTips). Colunas de um modelo que o ativo não tem: ocultas.
+  // Rodapé: veredito de cada modelo, sempre visível (detalhes no ⓘ).
+  function dirVerdict(m) {
+    const u = m.utility, hs = (u?.horizontes ?? []).filter((h) => h.acerto !== null && h.breakeven !== null);
+    const span = (k) => { const v = hs.map((h) => h[k]); const a = Math.min(...v), b = Math.max(...v);
+      return Math.abs(a - b) < 5e-4 ? pct(a) : `${nf1.format(a * 100)}–${pct(b)}`; };
+    const below = hs.filter((h) => h.acerto < h.breakeven);
+    const source = (u?.origem ?? "").split(/[\s:(]/)[0];   // "holdout" ou "retreino"
+    const nums = hs.length ? ` Acerto ${span("acerto")} x breakeven ${span("breakeven")} nas ${Math.round(u.faixa * 100)}% mais confiantes${source ? ` (${source})` : ""}.` : "";
+    if (!m.proven_edge) return { cls: "warn", icon: "⚠", head: "só para acompanhar", text: `Não venceu as linhas de base.${below.length ? nums : ""}` };
+    if (below.length) return { cls: "warn", icon: "⚠", head: "só para acompanhar", text: `Venceu as linhas de base, mas o acerto não cobre o spread.${nums}` };
+    return { cls: "good", icon: "✓", head: "vantagem comprovada",
+      text: nums ? `Venceu as linhas de base e o acerto cobre o spread.${nums}` : "Venceu as linhas de base. Acerto x breakeven: ligue o MLflow e reinicie o app." };
   }
-
-  function renderLatest() {
-    const s = state.status, body = $("pred-body");
-    const lp = s?.latest_prediction;
-    const current = lp && s.mt5_ok && s.last_closed === lp.candle_datetime;
-    if (current) {
-      $("pred-sub").textContent = `candle das ${fmtStr(lp.candle_datetime)} · v${lp.model_version}`;
-      body.innerHTML = lp.horizons.map((h) => {
-        const up = h.prob_up > 0.5, [label, sub] = horizonLabel(h.n);
-        const w = Math.min(Math.abs(h.prob_up - 0.5) / 0.15, 1) * 50;
-        return `<div class="horizon">
-          <div class="h-label">${label}<small>${sub}</small></div>
-          <div class="h-value"><span class="h-arrow ${up ? "up" : "down"}">${up ? "▲" : "▼"}</span><span class="h-dir">${up ? "Alta" : "Baixa"}</span>
-            <span class="h-pct">${pct(up ? h.prob_up : 1 - h.prob_up)}</span></div>
-          <div class="h-bar" role="img" aria-label="Probabilidade de alta ${pct(h.prob_up)}"><div class="h-fill ${up ? "up" : "down"}" style="width:${w}%"></div></div>
-          <div class="h-scale"><span>35%</span><span>50%</span><span>65% alta</span></div>
-          ${bandBadge(h.band)}
-        </div>`;
-      }).join("");
+  function shapeVerdict(m) {
+    const outs = m.outputs ?? [], approved = m.approved_outputs ?? outs, missing = outs.filter((o) => !approved.includes(o));
+    if (m.proven_edge) return { cls: "good", icon: "✓", head: "vantagem comprovada", text: "Venceu as linhas de base no holdout." };
+    if (missing.length < outs.length) return { cls: "good", icon: "✓", head: "vantagem comprovada nas mostradas",
+      text: `Só as saídas mostradas venceram as linhas de base (fora: ${missing.join(", ")}).` };
+    return { cls: "warn", icon: "⚠", head: "sem vantagem comprovada", text: "Não venceu as linhas de base." };
+  }
+  function predFoot(dm, cm, showDir, showShape) {
+    const line = (label, v) => `<div class="pf ${v.cls}"><span class="b-ico">${v.icon}</span><span>${label}: <b>${v.head}</b></span>${info(v.text)}</div>`;
+    const items = [];
+    if (showDir && dm.ok) items.push(line("Direção", dirVerdict(dm)));
+    if (showShape && cm.ok) items.push(line("Máxima, mínima e amplitude", shapeVerdict(cm)));
+    return items.length ? `<div class="pred-foot">${items.join("")}</div>` : "";
+  }
+  function currentDirection() {
+    const s = state.status, lp = s?.latest_prediction;
+    return s?.model?.ok && lp && s.mt5_ok && s.last_closed === lp.candle_datetime ? lp : null;
+  }
+  function renderPrediction() {           // bloco Previsão + taxa de acerto + log (mesmas fontes de dados)
+    renderPredictionBlock();
+    renderHitRate();
+    renderLog();
+  }
+  function renderPredictionBlock() {
+    const s = state.status, dm = s?.model ?? {}, cm = s?.candle_model ?? {}, body = $("pred-body");
+    const showDir = !dm.disabled, showShape = !cm.disabled;
+    $("pred-card").hidden = !showDir && !showShape;
+    const dir = showDir ? currentDirection() : null, shp = showShape && cm.ok ? currentShape() : null;
+    if (!dir && !shp) {
+      const failed = [showDir && !dm.ok && `Direção: ${dm.error ?? "modelo indisponível"}`,
+        showShape && !cm.ok && `Formato do candle: ${cm.error ?? "modelo indisponível"}`].filter(Boolean);
+      const reason = s?.mt5_ok && failed.length ? `Modelo indisponível. ${failed.join(" · ")}` : noPrediction();
+      const last = [state.predictions[state.predictions.length - 1], shape.list[shape.list.length - 1]]
+        .filter(Boolean).map((p) => p.candle_datetime).sort().pop();
+      body.innerHTML = emptyState(esc(reason), last ? `Última previsão: candle das ${fmtStr(last)}.` : "");
       return;
     }
-    $("pred-sub").textContent = "sem previsão para o candle atual";
-    const reason = s?.mt5_ok && !s.model?.ok ? `Modelo indisponível: ${s.model?.error ?? ""}` : noPredictionReason(s);
-    const last = state.predictions[state.predictions.length - 1];
-    body.innerHTML = emptyState(reason, last ? `Última previsão registrada: candle das ${fmtStr(last.candle_datetime)} (veja o histórico).` : "");
+    const ref = (dir ?? shp).candle_datetime, close = state.bars.get(toTs(ref))?.close ?? shp?.close;
+    const ns = [...new Set([...(dir ? dir.horizons.map((h) => h.n) : []), ...(shp ? horizonsOf(shp) : [])])].sort((a, b) => a - b);
+    const tip = (t) => `data-hint="${esc(t)}" tabindex="0"`;
+    const na = (t) => `<td class="na" ${tip(t)}>—</td>`;
+    const dirMissing = dm.ok ? "Sem previsão de direção para este candle." : `Modelo de direção indisponível: ${dm.error ?? ""}`;
+    const shapeMissing = !cm.ok ? `Modelo do formato do candle indisponível: ${cm.error ?? ""}` : (s?.candle_note ?? "Sem previsão do formato para este candle.");
+    const dirCell = (n) => {
+      const h = dir?.horizons.find((x) => x.n === n);
+      if (!h) return na(dirMissing);
+      const up = h.prob_up > 0.5, inBand = h.band !== null && h.band !== undefined, top = inBand && h.band <= topBand() + 1e-9;
+      const t = `${pct(up ? h.prob_up : 1 - h.prob_up)} de chance de fechar ${up ? "acima" : "abaixo"} de ${close ? nf2.format(close) : "o fechamento atual"}`
+        + (top ? " · entre as mais confiantes (seta no gráfico)." : ".");
+      return `<td class="dir${top ? " top" : ""}" ${tip(t)}><span class="v"><span class="h-arrow ${up ? "up" : "down"}">${up ? "▲" : "▼"}</span>${pct(up ? h.prob_up : 1 - h.prob_up)}</span></td>`;
+    };
+    const levelCell = (comp, n) => {
+      const o = shp ? outOf(shp, comp, n) : null;
+      if (!shp) return na(shapeMissing);
+      if (!usable(o)) return na(o ? `Sem previsão: ${whyNot(o)}.` : "Sem previsão para este candle.");
+      const t = `Faixa de 80%: ${priceRange(o)} · ${signed(o.points[1], comp === "maxima" ? 1 : -1)} pts do fechamento.`;
+      return `<td ${tip(t)}>${nf1.format(o.levels[1])}</td>`;
+    };
+    const ampCell = (n) => {
+      const o = shp ? outOf(shp, "amplitude", n) : null;
+      if (!shp) return na(shapeMissing);
+      if (!usable(o)) return na(o ? `Sem previsão: ${whyNot(o)}.` : "Sem previsão para este candle.");
+      return `<td ${tip(`Faixa de 80%: ${nf1.format(o.points[0])} – ${nf1.format(o.points[2])} pts.`)}>${nf1.format(o.points[1])}</td>`;
+    };
+    const head = `<tr><th></th>${showDir ? "<th>Direção<small>chance</small></th>" : ""}${showShape
+      ? "<th>Máxima<small>preço</small></th><th>Mínima<small>preço</small></th><th>Amplitude<small>pts</small></th>" : ""}</tr>`;
+    const rows = ns.map((n) => `<tr><th scope="row">${n === 1 ? "Próximo" : `+${n}`}<small>${fmtMinutes(n * tfMinutes())}</small></th>`
+      + (showDir ? dirCell(n) : "") + (showShape ? levelCell("maxima", n) + levelCell("minima", n) + ampCell(n) : "") + "</tr>").join("");
+    body.innerHTML = `<table class="pred-table"><thead>${head}</thead><tbody>${rows}</tbody></table>`;
   }
-  function noPredictionReason(s) {
-    return !s ? "Conectando ao app…" : !s.mt5_ok ? `MT5 indisponível: ${s.mt5_error ?? "sem conexão"}` :
-      (s.prediction_note ?? "Aguardando o próximo candle fechar…");
-  }
+  // o motivo fica só na faixa "agora", no topo do painel; os cartões dizem só que não há previsão
+  const noPrediction = () => (state.status || state.ws === "down" ? "Sem previsão para o último candle fechado (motivo acima)." : "Conectando ao app…");
   function emptyState(reason, extra = "") {
     return `<div class="empty-state">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
       <div>${reason}${extra ? `<span class="last">${extra}</span>` : ""}</div></div>`;
   }
 
-  function renderHistory() {
-    const rows = state.predictions.slice(-40).reverse();
-    $("hist-sub").textContent = rows.length ? `${state.predictions.length} registradas` : "ao vivo";
-    if (!rows.length) { $("hist-body").innerHTML = `<tr><td colspan="4" class="empty">Nenhuma previsão registrada ainda.<br>Elas aparecem aqui quando um candle fecha com o mercado aberto.</td></tr>`; return; }
-    $("hist-body").innerHTML = rows.map((p) => `<tr data-t="${toTs(p.candle_datetime)}"><td>${fmtStr(p.candle_datetime)}</td>${p.horizons.map((h) => {
-      const up = h.prob_up > 0.5, st = STATUS[h.status] || STATUS.pendente;
-      const top = h.band !== null && h.band <= topBand() + 1e-9;
-      return `<td><span class="cell ${top ? "top" : ""}" title="${st.label}${top ? " · entre as mais confiantes" : ""}"><span class="arr ${up ? "up" : "down"}">${up ? "▲" : "▼"}</span><span class="pct">${Math.round((up ? h.prob_up : 1 - h.prob_up) * 100)}</span><span class="st ${st.cls}">${st.glyph}</span></span></td>`;
-    }).join("")}</tr>`).join("");
+  // ------------------------------------------------------------------ taxa de acerto (painel) e log (abaixo do gráfico)
+  // Os dois leem as previsões ao vivo já carregadas (/api/predictions e /api/candle_predictions: as 300 mais recentes
+  // de cada registro, todas as versões do modelo; uma por candle). Direção: acerto = status do servidor ("acerto" /
+  // "erro"; pendentes e sem resultado de fim de semana ficam de fora). Máxima, mínima e amplitude: acerto = o real caiu
+  // dentro da faixa de 80% (mesma regra da caixa flutuante do gráfico); só saídas aprovadas e da mesma semana.
+  const HIT_WINDOW = 20;          // pedido do usuário: últimas 20 previsões apuradas de cada linha
+  const LOG_ROWS = 10;            // o título do log diz "Últimas 10 Previsões"
+  const SHAPE_COMPS = ["maxima", "minima", "amplitude"];
+  const byCandle = (list) => { const m = new Map(); for (const p of list) m.set(p.candle_datetime, p); return m; };
+  const shapeResolved = (o) => usable(o) && o.status === "resolvido" && o.real_pct !== null && o.real_pct !== undefined;
+  const horizonLabel = (n) => `${n === 1 ? "Próximo" : `+${n}`}<small>${fmtMinutes(n * tfMinutes())}</small>`;
+  function visibleModels() {
+    const s = state.status;
+    return { showDir: !s?.model?.disabled, showShape: !s?.candle_model?.disabled };
   }
-  $("hist-body").addEventListener("click", (e) => {
+  function horizonsIn(dirs, shapes) {
+    const ns = new Set();
+    for (const p of dirs) p.horizons.forEach((h) => ns.add(h.n));
+    for (const p of shapes) p.outputs.forEach((o) => ns.add(o.n));
+    return [...ns].sort((a, b) => a - b);
+  }
+
+  function renderHitRate() {
+    const { showDir, showShape } = visibleModels(), body = $("hit-body");
+    const foot = predFoot(state.status?.model ?? {}, state.status?.candle_model ?? {}, showDir, showShape);   // veredito de cada modelo
+    $("hit-card").hidden = !showDir && !showShape;
+    const dirs = [...byCandle(showDir ? state.predictions : []).values()].reverse();     // mais recente primeiro
+    const shapes = [...byCandle(showShape ? shape.list : []).values()].reverse();
+    const ns = horizonsIn(dirs, shapes);
+    if (!ns.length) { body.innerHTML = emptyState("Nenhuma previsão apurada ainda neste ativo.") + foot; return; }
+    const tip = (t) => `data-hint="${esc(t)}" tabindex="0"`;
+    const cell = (hits) => {           // hits = [{t, ok}] do mais recente para o mais antigo
+      if (!hits.length) return `<td class="na" ${tip("Nenhuma previsão apurada ainda.")}>—</td>`;
+      const k = hits.filter((x) => x.ok).length, m = hits.length;
+      const t = `${k} de ${m} acertos · candles de ${fmtStr(hits[m - 1].t)} a ${fmtStr(hits[0].t)}`
+        + (m < HIT_WINDOW ? ` (só ${m} apuradas até agora).` : ".");
+      return `<td ${tip(t)}>${Math.round((k / m) * 100)}% <small>(${k}/${m})</small></td>`;
+    };
+    const dirHits = (n) => dirs.flatMap((p) => {
+      const h = p.horizons.find((x) => x.n === n);
+      return h && (h.status === "acerto" || h.status === "erro") ? [{ t: p.candle_datetime, ok: h.status === "acerto" }] : [];
+    }).slice(0, HIT_WINDOW);
+    const shapeHits = (comp, n) => shapes.flatMap((p) => {
+      const o = outOf(p, comp, n);
+      return shapeResolved(o) ? [{ t: p.candle_datetime, ok: insideBand(o) }] : [];
+    }).slice(0, HIT_WINDOW);
+    const head = `<tr><th></th>${showDir ? "<th>Direção</th>" : ""}${showShape ? "<th>Máxima</th><th>Mínima</th><th>Amplitude</th>" : ""}</tr>`;
+    const rows = ns.map((n) => `<tr><th scope="row">${horizonLabel(n)}</th>${showDir ? cell(dirHits(n)) : ""}`
+      + (showShape ? SHAPE_COMPS.map((c) => cell(shapeHits(c, n))).join("") : "") + "</tr>").join("");
+    body.innerHTML = `<table class="pred-table hit-table"><thead>${head}</thead><tbody>${rows}</tbody></table>${foot}`;
+  }
+
+  // o log começa sempre fechado (pedido do usuário): abre e fecha só durante a visita
+  function renderLog() {
+    const { showDir, showShape } = visibleModels();
+    const dirs = byCandle(showDir ? state.predictions : []), shapes = byCandle(showShape ? shape.list : []);
+    const times = [...new Set([...dirs.keys(), ...shapes.keys()])].sort().reverse().slice(0, LOG_ROWS);
+    const ns = horizonsIn(times.map((t) => dirs.get(t)).filter(Boolean), times.map((t) => shapes.get(t)).filter(Boolean));
+    const comps = [...(showDir ? ["dir"] : []), ...(showShape ? SHAPE_COMPS : [])];
+    const NAMES = { dir: "Direção", maxima: "Máxima", minima: "Mínima", amplitude: "Amplitude" };
+    $("log-head").innerHTML = `<tr><th rowspan="2" class="c-candle">Candle</th>${ns.map((n) => `<th colspan="${comps.length}" class="grp">${horizonLabel(n)}</th>`).join("")}</tr>`
+      + `<tr>${ns.map(() => comps.map((c, i) => `<th class="${i === 0 ? "g0" : ""}">${NAMES[c]}</th>`).join("")).join("")}</tr>`;
+    if (!times.length) {
+      $("log-body").innerHTML = `<tr><td colspan="${1 + Math.max(1, ns.length * comps.length)}" class="empty">Nenhuma previsão registrada ainda. Elas aparecem aqui quando um candle fecha com o mercado aberto.</td></tr>`;
+      return;
+    }
+    const tip = (t) => `data-hint="${esc(t)}" tabindex="0"`;
+    const na = (t, g0) => `<td class="na${g0 ? " g0" : ""}" ${tip(t)}>—</td>`;
+    const glyph = (st) => `<span class="st ${st.cls}">${st.glyph}</span>`;
+    const SHAPE_ST = { dentro: { glyph: "✓", cls: "good", label: "dentro da faixa" }, fora: { glyph: "✗", cls: "bad", label: "fora da faixa" } };
+    const dirCell = (p, n, g0) => {
+      const h = p?.horizons.find((x) => x.n === n);
+      if (!h) return na("Sem previsão de direção para este candle.", g0);
+      const up = h.prob_up > 0.5, st = statusOf(h), top = h.band !== null && h.band !== undefined && h.band <= topBand() + 1e-9;
+      const t = `${pct(up ? h.prob_up : 1 - h.prob_up)} de chance de ${up ? "alta" : "baixa"} · ${st.label}${top ? " · entre as mais confiantes (ganhou seta no gráfico)" : ""}.`;
+      return `<td class="${g0 ? "g0" : ""}" ${tip(t)}><span class="cell${top ? " top" : ""}"><span class="arr ${up ? "up" : "down"}">${up ? "▲" : "▼"}</span><span class="pct">${Math.round((up ? h.prob_up : 1 - h.prob_up) * 100)}</span>${glyph(st)}</span></td>`;
+    };
+    const shapeCell = (p, comp, n, g0) => {
+      if (!p) return na("Sem previsão do formato para este candle.", g0);
+      const o = outOf(p, comp, n);
+      if (!usable(o)) return na(o ? `Sem previsão: ${whyNot(o)}.` : "Sem previsão para este candle.", g0);
+      const amp = comp === "amplitude", sign = comp === "maxima" ? 1 : -1;
+      const value = amp ? o.points[1] : o.levels[1];
+      const band = amp ? `${nf1.format(o.points[0])} – ${nf1.format(o.points[2])} pts` : priceRange(o);
+      let st = STATUS.pendente, real = "real ainda pendente";
+      if (shapeResolved(o)) {
+        st = insideBand(o) ? SHAPE_ST.dentro : SHAPE_ST.fora;
+        real = `real ${amp ? `${nf1.format(o.real_points)} pts` : nf1.format(p.close + sign * o.real_points)} (${st.label})`;
+      }
+      return `<td class="${g0 ? "g0" : ""}" ${tip(`Mediana ${nf1.format(value)}${amp ? " pts" : ""} · faixa de 80%: ${band} · ${real}.`)}><span class="cell"><span>${nf1.format(value)}</span>${glyph(st)}</span></td>`;
+    };
+    $("log-body").innerHTML = times.map((t) => {
+      const d = dirs.get(t), s = shapes.get(t);
+      const cells = ns.map((n) => comps.map((c, i) => (c === "dir" ? dirCell(d, n, i === 0) : shapeCell(s, c, n, i === 0))).join("")).join("");
+      return `<tr data-t="${toTs(t)}"><td class="c-candle" title="Clique para ver no gráfico">${fmtStr(t)}</td>${cells}</tr>`;
+    }).join("");
+  }
+  $("log-body").addEventListener("click", (e) => {
     const tr = e.target.closest("tr[data-t]");
     if (!tr) return;
-    const t = Number(tr.dataset.t);
-    const idx = [...state.bars.keys()].indexOf(t);
+    const idx = state.times.indexOf(Number(tr.dataset.t));
     if (idx >= 0) chart.timeScale().setVisibleLogicalRange({ from: idx - 40, to: idx + 20 });
   });
 
-  // ------------------------------------------------------------------ status / topo
-  function chip(id, cls, value, title) {
-    const el = $(id);
-    el.className = `chip ${cls}`;
-    el.querySelector(".chip-value").textContent = value;
-    if (title) el.title = title;
+  // ------------------------------------------------------------------ agora: o que está acontecendo
+  function renderNow() {
+    const s = state.status, el = $("now");
+    let cls = "", main = "", sub = "", clock = "";
+    state.nextClose = null;
+    if (state.ws === "down") { cls = "bad"; main = "Sem conexão com o app"; sub = "Tentando reconectar… Nenhuma previsão até voltar."; }
+    else if (!s) { main = "Conectando ao app…"; }
+    else if (!s.mt5_ok) { cls = "bad"; main = "MT5 indisponível"; sub = `${s.mt5_error ?? "sem conexão"}. Nenhuma previsão até reconectar.`; }
+    else if (!s.market_open) {
+      cls = "idle"; main = "Mercado fechado";
+      sub = s.last_closed ? `Último candle fechado: ${fmtStr(s.last_closed)}.` : "";
+    } else {
+      const lp = s.latest_prediction, lc = s.latest_candle_prediction;
+      const current = [lp, lc].some((p) => p && p.candle_datetime === s.last_closed);
+      if (s.forming) state.nextClose = toTs(s.forming.time) + tfMinutes() * 60;
+      main = state.nextClose ? `Próximo fechamento às ${hm(state.nextClose)}` : "Aguardando o candle em formação…";
+      const note = s.prediction_note ?? s.candle_note;
+      if (current && s.last_closed) sub = `Previsões com o candle das ${hm(toTs(s.last_closed))}.`;
+      else { cls = "warn"; sub = note ?? "Sem previsão para o último candle fechado."; }
+      clock = `<span class="now-count tabular" id="now-count">${countdown()}</span>`;
+    }
+    el.className = `now ${cls}`;
+    el.innerHTML = `<div class="now-text"><b>${main}</b>${sub ? `<span>${esc(sub)}</span>` : ""}</div>${clock}`;
   }
+  const serverNow = () => (state.clockOffset === null ? null : (Date.now() + state.clockOffset) / 1000);
+  function countdown() {
+    const now = serverNow();
+    if (state.nextClose === null || now === null) return "";
+    const left = Math.round(state.nextClose - now);
+    if (left <= 0) return "fechando…";
+    const h = Math.floor(left / 3600), m = Math.floor((left % 3600) / 60), sec = left % 60;
+    return h ? `${h}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
+  }
+
+  // ------------------------------------------------------------------ status (um indicador + detalhes)
+  window.NCP.popover($("status-btn"), $("status-pop"));
+  const modelLine = (m, what) => (m?.disabled ? "não usado neste ativo"
+    : !m?.ok ? `indisponível${m?.error ? `: ${m.error}` : ""}` : `v${m.version} · ${m.source} · treinado até ${fmtStr(m.trained_until, true)}`);
+  // ------------------------------------------------------------------ reiniciar o app (botão no topo, com confirmação)
+  // POST /api/restart com o cabeçalho X-NCP-Acao (outro site não consegue enviá-lo); o servidor abre o app de novo numa
+  // janela nova (ncp.live.restart) e se encerra. Enquanto isso a página fica só com o fundo escuro e "Reiniciando o
+  // app…" no centro (#restart-overlay); quando um processo novo responde (pid diferente em /api/meta), recarrega.
+  // Desiste no mesmo limite da splash screen (90 s).
+  const RESTART_TIMEOUT_MS = 90000;
+  const setRestartPop = window.NCP.popover($("restart-btn"), $("restart-pop"), () => { $("restart-err").hidden = true; });
+  $("restart-cancel").addEventListener("click", () => setRestartPop(false));
+  $("restart-go").addEventListener("click", async () => {
+    const go = $("restart-go");
+    go.disabled = true;
+    go.textContent = "Reiniciando…";
+    try {
+      const r = await fetch("/api/restart", { method: "POST", headers: { "X-NCP-Acao": "reiniciar" } });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.detail ?? `resposta ${r.status}`);
+      setRestartPop(false);
+      state.restart = { since: Date.now(), pid: d.pid };
+      $("restart-overlay").hidden = false;
+      document.querySelectorAll("nav, header, main").forEach((el) => { el.inert = true; });   // nada por trás recebe foco
+      document.title = "Reiniciando o app… · Next Candle";
+      setTimeout(waitRestart, 1500);
+    } catch (e) {
+      $("restart-err").textContent = `Não foi possível reiniciar: ${e.message}`;
+      $("restart-err").hidden = false;
+    } finally {
+      go.disabled = false;
+      go.textContent = "Reiniciar";
+    }
+  });
+  async function waitRestart() {
+    if (Date.now() - state.restart.since > RESTART_TIMEOUT_MS) {
+      $("restart-spin").style.display = "none";   // <svg> não tem a propriedade hidden
+      $("restart-text").textContent = "O app não voltou";
+      $("restart-sub").textContent = "Feche a janela do app (cmd), se ainda estiver aberta na barra de tarefas, e abra pelo atalho.";
+      $("restart-sub").hidden = false;
+      return;
+    }
+    try {
+      const r = await fetch("/api/meta", { cache: "no-store" });
+      if (r.ok && (await r.json()).pid !== state.restart.pid) { location.reload(); return; }
+    } catch { /* fora do ar enquanto reinicia */ }
+    setTimeout(waitRestart, 1000);
+  }
+
+  function renderStatus() {
+    const s = state.status, m = s?.model, sm = s?.candle_model;
+    const failed = (x) => x && !x.ok && !x.disabled;
+    let cls, text;
+    if (state.ws === "down") [cls, text] = ["bad", "Sem conexão"];
+    else if (!s) [cls, text] = ["idle", "Conectando…"];
+    else if (!s.mt5_ok) [cls, text] = ["bad", "MT5 desconectado"];
+    else if (failed(m) || failed(sm)) [cls, text] = ["warn", "Modelo indisponível"];
+    else if (!s.market_open) [cls, text] = ["idle", "Mercado fechado"];
+    else [cls, text] = ["ok live", "Ao vivo"];
+    $("status-btn").className = `status-pill ${cls}`;
+    $("status-text").textContent = text;
+    const warnings = [...(m?.warnings ?? []), ...(sm?.warnings ?? [])];
+    const rows = [
+      ["App", state.ws === "down" ? "sem conexão · reconectando…" : state.ws === "ok" ? "conectado" : "conectando…"],
+      ["MT5", !s ? "—" : s.mt5_ok ? `conectado${s.last_tick ? ` · último tick ${fmtStr(s.last_tick)}` : ""}` : `desconectado${s.mt5_error ? `: ${s.mt5_error}` : ""}`],
+      ["Mercado", !s?.mt5_ok ? "—" : s.market_open ? "aberto" : "fechado"],
+      ["Direção", modelLine(m)],
+      ["Formato do candle", modelLine(sm)],
+    ];
+    const offline = warnings.some((w) => w.startsWith("MLflow indisponível"));
+    const others = [...new Set(warnings.filter((w) => !w.startsWith("MLflow indisponível")))];
+    if (offline) rows.push(["MLflow", "desligado · modelos das cópias locais"]);
+    if (others.length) rows.push(["Avisos", others.join(" ")]);
+    $("status-list").innerHTML = rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("");
+  }
+
   function applyStatus(s) {
     state.status = s;
-    chip("chip-mt5", s.mt5_ok ? "ok" : "bad", s.mt5_ok ? "conectado" : "desconectado", s.mt5_error ?? "");
-    chip("chip-market", !s.mt5_ok ? "idle" : s.market_open ? "ok live" : "idle", !s.mt5_ok ? "—" : s.market_open ? "aberto" : "fechado",
-      s.last_tick ? `Último tick: ${fmtStr(s.last_tick, true)}` : "");
-    const m = s.model || {};
-    chip("chip-model", m.ok ? "ok" : "bad", m.ok ? `v${m.version} · ${m.source}` : "indisponível",
-      m.ok ? `Treinado até ${m.trained_until}${m.warnings?.length ? " — " + m.warnings.join(" ") : ""}` : m.error);
-    const banner = $("banner");
-    banner.hidden = !(m.ok && !m.proven_edge);
-    $("banner-text").textContent = "Na avaliação fora da amostra (holdout abr–out/2026) ele não superou a linha de base ingênua. Use apenas para acompanhar — não como sinal de operação.";
-    const sm = s.candle_model || {};
-    chip("chip-shape", sm.ok ? "ok" : "idle", sm.ok ? `v${sm.version} · ${sm.source}` : "indisponível",
-      sm.ok ? `Máxima/mínima do próximo candle · treinado até ${sm.trained_until}${sm.warnings?.length ? " — " + sm.warnings.join(" ") : ""}` : sm.error);
     if (s.server_now) state.clockOffset = toTs(s.server_now) * 1000 - Date.now();
-    renderLatest();
-    renderShape();
+    renderStatus();
+    renderNow();
+    renderShape();   // também redesenha o bloco Previsão
   }
   setInterval(() => {
-    if (state.clockOffset === null) return;
-    const d = new Date(Date.now() + state.clockOffset);
+    const now = serverNow();
+    if (now === null) return;
+    const d = new Date(now * 1000);
     $("clock").textContent = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+    const c = $("now-count");
+    if (c) c.textContent = countdown();
   }, 1000);
 
   // ------------------------------------------------------------------ dados e WebSocket
@@ -442,10 +661,11 @@
   const api = (p) => (INST ? `${p}${p.includes("?") ? "&" : "?"}instrumento=${encodeURIComponent(INST)}` : p);
   const getJSON = (url) => fetch(api(url)).then((r) => { if (!r.ok) throw new Error(`${url}: ${r.status}`); return r.json(); });
   const loadPredictions = () => getJSON("/api/predictions").then((d) => setPredictions(d.predictions));
+  const setWs = (v) => { state.ws = v; renderStatus(); renderNow(); };
 
   function connect(delay = 1000) {
     const ws = new WebSocket(`ws://${location.host}${api("/ws")}`);
-    ws.onopen = () => { chip("chip-app", "ok", "conectado"); delay = 1000; };
+    ws.onopen = () => { setWs("ok"); delay = 1000; };
     ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
       window.dispatchEvent(new CustomEvent("ncp:event", { detail: msg }));   // guia Desempenho (perf.js)
@@ -456,7 +676,7 @@
       else if (msg.type === "candle_prediction" || msg.type === "candle_predictions_updated") loadShape();
     };
     ws.onclose = () => {
-      chip("chip-app", "bad", "reconectando…", "Sem conexão com o servidor do app");
+      setWs("down");
       setTimeout(() => connect(Math.min(delay * 2, 10000)), delay);
     };
   }
@@ -467,26 +687,37 @@
     $("timeframe").textContent = meta.timeframe;
     document.title = `Next Candle · ${label}`;
     $("chart").setAttribute("aria-label", `Gráfico de candles do ${label}`);
-    const ema = document.querySelector('.tg[data-k="ema"]');
-    if (ema) ema.title = `EMA20 do ${meta.timeframe} (referência das barras de gap)`;
+    const ma = meta.moving_averages;   // ausente só com um servidor de versão anterior (até reiniciar o app)
+    if (ma) {
+      $("ema-name").firstChild.textContent = `EMA${ma.ema}`;
+      $("sma-name").firstChild.textContent = `SMA${ma.sma}`;
+      $("ema-sub").textContent = `exponencial de ${ma.ema} períodos pelo fechamento do ${meta.timeframe} · referência das barras de gap`;
+      $("sma-sub").textContent = `simples de ${ma.sma} períodos pelo fechamento do ${meta.timeframe}`;
+    }
+    $("top-band").textContent = `${Math.round(topBand() * 100)}%`;
     const list = meta.instrumentos ?? [];
-    try {   // volta ao último instrumento escolhido quando a URL não diz qual
-      const saved = localStorage.getItem("ncp.instrumento");
-      if (!INST && saved && saved !== meta.instrumento && list.some((i) => i.nome === saved)) {
-        location.replace(`?instrumento=${encodeURIComponent(saved)}`);
-        return false;
-      }
-      localStorage.setItem("ncp.instrumento", meta.instrumento);
-    } catch { /* sem storage */ }
-    if (list.length < 2) return;
-    const sel = $("instrument");
-    sel.innerHTML = list.map((i) => `<option value="${i.nome}"${i.nome === meta.instrumento ? " selected" : ""}>${i.symbol} ${i.timeframe}</option>`).join("");
-    sel.hidden = false;
-    $("instrument-fixed").hidden = true;
-    sel.onchange = () => { location.search = `?instrumento=${encodeURIComponent(sel.value)}`; };
+    // volta ao último instrumento escolhido quando a URL não diz qual (texto puro, como nas versões anteriores)
+    let saved = null;
+    try { saved = (localStorage.getItem("ncp.instrumento") || "").replace(/^"|"$/g, "") || null; } catch { /* sem storage */ }
+    if (!INST && saved && saved !== meta.instrumento && list.some((i) => i.nome === saved)) {
+      location.replace(`?instrumento=${encodeURIComponent(saved)}`);
+      return false;
+    }
+    try { localStorage.setItem("ncp.instrumento", meta.instrumento); } catch { /* sem storage */ }
+    if (list.length < 2) return true;
+    const sw = $("inst-switch");
+    sw.innerHTML = list.map((i) => `<button type="button" class="inst-btn${i.nome === meta.instrumento ? " active" : ""}" role="radio"
+      aria-checked="${i.nome === meta.instrumento}" data-inst="${esc(i.nome)}">${esc(i.symbol)} <span>${esc(i.timeframe)}</span></button>`).join("");
+    sw.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+      if (b.dataset.inst !== meta.instrumento) location.search = `?instrumento=${encodeURIComponent(b.dataset.inst)}`;   // mantém a guia (#desempenho)
+    }));
+    return true;
   }
 
   async function init() {
+    syncLayerInputs();
+    renderStatus();
+    renderNow();
     state.meta = await getJSON("/api/meta");
     if (setupInstrument(state.meta) === false) return;   // indo para o instrumento salvo
     const [c, st] = await Promise.all([getJSON("/api/candles"), getJSON("/api/status")]);
@@ -498,5 +729,6 @@
     if (struct.on.size) loadStructure().catch((e) => console.error(e));
     connect();
   }
-  init().catch((e) => { chip("chip-app", "bad", "erro", String(e)); console.error(e); });
+  init().catch((e) => { state.ws = "down"; renderStatus(); $("now").innerHTML = emptyState(`Erro ao iniciar: ${esc(String(e))}`); console.error(e); })
+    .finally(() => window.NCP.ready());
 })();

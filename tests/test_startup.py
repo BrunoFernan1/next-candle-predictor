@@ -165,3 +165,45 @@ def test_splash_checks_process_and_server(http_server):
     t = time.perf_counter()
     assert not splash.app_responds(closed_port())
     assert time.perf_counter() - t < 1.5
+
+
+# ------------------------------------------------------------------ botão "Reiniciar app"
+def test_restart_waits_for_the_old_process_and_reopens_like_the_shortcut():
+    from ncp.live import restart
+
+    quick = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.5)"])
+    t0 = time.perf_counter()
+    assert restart.wait_exit(quick.pid, timeout_s=10) is True and time.perf_counter() - t0 >= 0.3
+    slow = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert restart.wait_exit(slow.pid, timeout_s=0.3) is False
+    finally:
+        slow.kill()
+    cmd = restart.relaunch_command()
+    assert cmd[:3] == ["cmd", "/c", "start"] and "/min" in cmd and cmd[5:7] == ["cmd", "/c"]   # minimizada, fecha no fim
+    assert cmd[-2].endswith("open_app.bat") and cmd[-1] == "--sem-navegador"
+    assert (restart.PROJECT_ROOT / cmd[-2]).is_file()
+    # a janela antiga (inclusive uma aberta com cmd /K) fecha quando o app termina
+    lines = [ln.strip() for ln in (restart.PROJECT_ROOT / cmd[-2]).read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert lines[-1].lower() == "exit"
+    assert splash.ready_step(True) == "Abrindo o navegador…" and "recarrega sozinha" in splash.ready_step(False)
+
+
+def test_restart_route_only_from_the_page_and_only_when_the_server_can_stop(engine, monkeypatch):
+    from ncp.live import restart
+
+    spawned, stopped = [], []
+    monkeypatch.setattr(restart, "spawn", lambda pid: spawned.append(pid))
+    app = server.create_app(start_feed=False, model=fake_model(), engine=engine)
+    with TestClient(app) as client:
+        pid = client.get("/api/meta").json()["pid"]
+        assert pid == os.getpid()
+        assert client.post("/api/restart").status_code == 403                  # sem o cabeçalho da página
+        hdr = {"X-NCP-Acao": "reiniciar"}
+        assert client.post("/api/restart", headers=hdr).status_code == 409      # sem servidor controlável (testes)
+        app.state.exit_server = lambda: stopped.append(True)
+        r = client.post("/api/restart", headers=hdr)
+        assert r.status_code == 200 and r.json() == {"ok": True, "pid": pid}
+        assert spawned == [pid]
+        time.sleep(0.6)
+        assert stopped == [True]                                                # encerra depois de responder
