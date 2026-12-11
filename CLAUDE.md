@@ -134,7 +134,8 @@ em um gráfico de candlesticks. A decisão de operar é sempre do usuário, manu
 - Features: UM módulo Python usado por treino e pelo app ao vivo (evitar skew).
   Janelas atravessam dias. SQLite guarda bronze, features e log de previsões.
 - MLflow local SEM Docker (servidor do venv, backend SQLite, porta 5000),
-  URI via env MLFLOW_TRACKING_URI.
+  URI via env MLFLOW_TRACKING_URI (`http://127.0.0.1:5000` desde 2026-12-11: o servidor só escuta em IPv4 e
+  "localhost" tenta o IPv6 antes; no Windows cada conexão recusada leva ~2 s).
   Registry: alias `challenger` (candidato) e `champion` (em uso). Promoção MANUAL.
 - App: FastAPI + TradingView Lightweight Charts (WebSocket), roda no Windows
   (lib MetaTrader5 só funciona no Windows com o terminal aberto).
@@ -319,9 +320,17 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   NUNCA usar `mlflow gc` sem `--run-ids`: ele esvazia também a lixeira de runs.
 - Versões no MLflow vêm como int: comparar sempre com `str()`. `search_model_versions`
   não traz aliases (usar `get_registered_model(name).aliases`).
-- App ao vivo: atalho "Next Candle" na Área de Trabalho → `scripts\open_app.bat` (sobe o app se
-  preciso e abre o navegador; checagens em 127.0.0.1 porque "localhost" tenta IPv6 primeiro)
-  ou `scripts\start_app.bat` → http://localhost:8000 (MT5 aberto). MLflow é
+- App ao vivo: atalho "Next Candle" na Área de Trabalho → `scripts\open_app.bat` (se o app já responde, só abre o
+  navegador; senão mostra a splash screen `ncp.live.splash`, janela tkinter com nome, versão do `pyproject.toml` e
+  etapas do carregamento, e sobe o app; a splash abre o navegador quando o servidor responde em /api/meta e mostra o
+  erro com botão "Fechar" se o início falhar; checagens em Python e em 127.0.0.1 porque "localhost" tenta IPv6 primeiro)
+  ou `scripts\start_app.bat` → http://localhost:8000 (MT5 aberto). O start roda `ncp.live.startup`, que grava as
+  etapas (bibliotecas, MLflow, direção/formato/histórico de cada instrumento, servidor web; `startup_steps`) em
+  `data/app_inicio.json` (fora do git); o MLflow é checado UMA vez por início (`mlflow_available`: conexão com limite de
+  0,5 s antes do /health) e o fechamento da sexta lê só as sextas da bronze (`friday_close_of_table`). Início medido em
+  2026-12-11 com o MLflow desligado: antes ~34 s (soma das etapas: 4 checagens do MLflow x ~4,2 s, bronze inteira do
+  BTC 5,7 s) + 3,5 s da checagem em PowerShell do open_app.bat; depois 13,7 a 14,4 s até o /api/meta (de ponta a ponta, 2 vezes, sem o laço do MT5; restam
+  as bibliotecas ~6 s e o 1º modelo de direção ~6 s) + 0,7 s da checagem do open_app.bat. MLflow é
   opcional: o app usa a cópia local do champion em `data/live_model/` (baixada quando o
   MLflow está ligado; troca de champion vale ao reiniciar o app). Previsões ao vivo vão para
   `predictions_ger40_h1` (uma por candle/versão; nunca retroativas: candle fechado detectado mais de

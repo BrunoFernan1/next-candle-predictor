@@ -3,6 +3,8 @@
 Um posto (`Desk`) por instrumento de [instruments] (ativo + tempo gráfico), todos lidos pela mesma thread do MT5
 (ncp.live.feed.FeedLoop). As rotas aceitam `?instrumento=<nome>` (padrão: o instrumento padrão) e respondem com a
 configuração dele (ncp.config.use_instrument); o WebSocket (`/ws?instrumento=`) só recebe os eventos desse instrumento.
+Cada etapa do carregamento (MLflow, modelos e histórico de cada instrumento) vai para o `Progress` da splash screen
+(ncp.live.startup); o MLflow é checado UMA vez por início.
 """
 import asyncio
 import math
@@ -23,6 +25,7 @@ from ncp.data.quality import timeframe_hours
 from ncp.live import candle_predictions, performance, predictions, shape_performance, structure
 from ncp.live.feed import FeedLoop, LiveFeed, candle_dict
 from ncp.live.model_loader import LiveCandleModel, LiveModel, load_candle_model, load_champion, mlflow_available
+from ncp.live.startup import Progress
 
 WEB_DIR = PROJECT_ROOT / "app" / "web"
 
@@ -84,9 +87,12 @@ class Desk:
 
 
 def create_app(start_feed: bool = True, model: LiveModel | None = None,
-               engine: sqlalchemy.Engine | None = None, candle_model: LiveCandleModel | None = None) -> FastAPI:
-    """`model`/`candle_model` (testes): modelos do instrumento padrão; os outros carregam os seus champions."""
+               engine: sqlalchemy.Engine | None = None, candle_model: LiveCandleModel | None = None,
+               progress: Progress | None = None) -> FastAPI:
+    """`model`/`candle_model` (testes): modelos do instrumento padrão; os outros carregam os seus champions.
+    `progress`: etapas do carregamento para a splash screen (None = não grava)."""
     engine = engine or bronze.get_engine()
+    progress = progress or Progress(path=None)
     hub = Hub()
     desks: dict[str, Desk] = {}
     for name in instruments():
@@ -96,23 +102,31 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
     holder: dict = {"desks": desks}
     perf_lock = threading.Lock()
 
-    def build_feed(name: str, loop) -> LiveFeed:
+    def build_feed(name: str, loop, mlflow_online: bool) -> LiveFeed:
         injected = name == default_instrument()
+        label = "{symbol} {timeframe}".format(**instrument_label(name))
         with use_instrument(name):
+            progress.start(f"{label} · carregando o modelo de direção…")
             live_model, error = (model if injected else None), None
             if live_model is None and not get_settings()["live"].get("direction_model", True):
                 error = "Este ativo não tem modelo de direção."
             elif live_model is None and start_feed:
                 try:
-                    live_model = load_champion()
+                    live_model = load_champion(online=mlflow_online)
                 except Exception as e:
                     error = str(e)
+            progress.done(f"{label} · " + (f"direção v{live_model.version}" if live_model else "sem modelo de direção"))
+            progress.start(f"{label} · carregando o modelo do formato do candle…")
             shape_model, shape_error = (candle_model if injected else None), None
             if shape_model is None:
-                shape_model, shape_error = (load_candle_model() if start_feed
+                shape_model, shape_error = (load_candle_model(online=mlflow_online) if start_feed
                                             else (None, "Modelo do formato do candle não carregado."))
+            progress.done(f"{label} · " + (f"formato do candle v{shape_model.version}" if shape_model
+                                           else "sem modelo do formato do candle"))
+            progress.start(f"{label} · lendo o histórico…")
             publish = lambda m, inst=name: loop.call_soon_threadsafe(hub.queue.put_nowait, m | {"instrumento": inst})
             feed = LiveFeed(live_model, publish, engine=engine, candle_model=shape_model)
+            progress.done(f"{label} · histórico lido")
             feed.state.model = model_info(live_model, error)
             feed.state.candle_model = candle_model_info(shape_model, shape_error)
             return feed
@@ -120,13 +134,22 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         loop = asyncio.get_running_loop()
-        for name, desk in desks.items():
-            desk.feed = build_feed(name, loop)
+        try:
+            progress.start("Verificando o MLflow…")
+            online = start_feed and mlflow_available(os.environ.get("MLFLOW_TRACKING_URI"))
+            progress.done("MLflow ligado: modelos conferidos no registro" if online
+                          else "MLflow desligado: usando as cópias locais dos modelos")
+            for name, desk in desks.items():
+                desk.feed = build_feed(name, loop, online)
+        except Exception as e:
+            progress.fail(f"{type(e).__name__}: {e}")
+            raise
         holder["feed"] = desks[default_instrument()].feed     # compatibilidade (testes)
         runner = FeedLoop([d.feed for d in desks.values()])
         pump = asyncio.create_task(hub.pump())
         if start_feed:
             runner.start()
+        progress.serving(get_settings()["live"]["port"])
         yield
         runner.stop()
         pump.cancel()
@@ -221,7 +244,7 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
         ref = report.get("referencia") or {}
         link = (f"{uri}/#/experiments/{ref['experiment_id']}/runs/{ref['run_id']}"
                 if uri and ref.get("run_id") else None)
-        return {"ok": True, **report, "mlflow_link": link, "mlflow_online": mlflow_available(uri, timeout=0.5)}
+        return {"ok": True, **report, "mlflow_link": link, "mlflow_online": mlflow_available(uri)}
 
     @app.get("/api/performance")
     def get_performance(instrumento: str | None = None):
@@ -285,9 +308,18 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
     return app
 
 
-def main() -> None:
+def main(progress: Progress | None = None) -> None:
+    """Sobe o servidor. Com a splash (scripts\\start_app.bat -> ncp.live.startup), `progress` grava as etapas."""
     import uvicorn
-    uvicorn.run(create_app(), host="127.0.0.1", port=get_settings()["live"]["port"], log_level="warning")
+
+    progress = progress or Progress(path=None)
+    try:
+        uvicorn.run(create_app(progress=progress), host="127.0.0.1", port=get_settings()["live"]["port"],
+                    log_level="warning")
+    except SystemExit as e:     # o uvicorn sai assim se o início falhar: erro já gravado no lifespan ou porta em uso
+        if e.code and progress.state["estado"] != "erro":
+            progress.fail("O servidor web não iniciou (porta em uso?). Veja a janela do console.")
+        raise
 
 
 if __name__ == "__main__":
