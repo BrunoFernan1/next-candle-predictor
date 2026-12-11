@@ -4,7 +4,8 @@ Um posto (`Desk`) por instrumento de [instruments] (ativo + tempo gráfico), tod
 (ncp.live.feed.FeedLoop). As rotas aceitam `?instrumento=<nome>` (padrão: o instrumento padrão) e respondem com a
 configuração dele (ncp.config.use_instrument); o WebSocket (`/ws?instrumento=`) só recebe os eventos desse instrumento.
 Cada etapa do carregamento (MLflow, modelos e histórico de cada instrumento) vai para o `Progress` da splash screen
-(ncp.live.startup); o MLflow é checado UMA vez por início.
+(ncp.live.startup); o MLflow é checado UMA vez por início. O código da guia Desempenho (ncp.live.performance e
+shape_performance, que trazem o treino das linhas de base) só é importado quando a guia pede.
 """
 import asyncio
 import math
@@ -22,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from ncp.config import PROJECT_ROOT, default_instrument, get_settings, instrument_settings, instruments, use_instrument
 from ncp.data import bronze
 from ncp.data.quality import timeframe_hours
-from ncp.live import candle_predictions, performance, predictions, shape_performance, structure
+from ncp.live import candle_predictions, predictions, structure
 from ncp.live.feed import FeedLoop, LiveFeed, candle_dict
 from ncp.live.model_loader import LiveCandleModel, LiveModel, load_candle_model, load_champion, mlflow_available
 from ncp.live.startup import Progress
@@ -248,6 +249,8 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
 
     @app.get("/api/performance")
     def get_performance(instrumento: str | None = None):
+        from ncp.live import performance
+
         desk = desk_of(instrumento)
         model = desk.feed.model
         if model is None:
@@ -270,6 +273,8 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
     @app.get("/api/shape_performance")
     def get_shape_performance(instrumento: str | None = None):
         """Guia Desempenho do formato do candle (mesmas fontes e regras da direção; ver ncp.live.shape_performance)."""
+        from ncp.live import shape_performance
+
         desk = desk_of(instrumento)
         feed = desk.feed
         m = feed.candle_model
@@ -312,6 +317,9 @@ def main(progress: Progress | None = None) -> None:
     """Sobe o servidor. Com a splash (scripts\\start_app.bat -> ncp.live.startup), `progress` grava as etapas."""
     import uvicorn
 
+    from ncp.live.startup import lower_priority
+
+    lower_priority()
     progress = progress or Progress(path=None)
     try:
         uvicorn.run(create_app(progress=progress), host="127.0.0.1", port=get_settings()["live"]["port"],

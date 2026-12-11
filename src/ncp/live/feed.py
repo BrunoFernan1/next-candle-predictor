@@ -11,6 +11,9 @@ entram na mesma linha, calculados a partir das colunas do modelo; só os que usa
 Só prevê candles que fecharam há no máximo `max_prediction_delay_candles` candles (sem retroativas).
 Se o app ficou desligado por mais que `data.incremental_candles` candles, lê do MT5 tudo desde o último candle gravado
 (a bronze nunca fica com buraco; mesma regra do update_data).
+A resolução das previsões pendentes lê da bronze só o trecho que elas usam (`resolve_pending`), e o horário de fechamento
+da sexta é recalculado só uma vez por dia: ler a bronze inteira a cada candle custava, no BTCUSD M5, ~10 s de CPU e
++656 MB de memória a cada 5 min (medido em 2026-12-11).
 Todas as chamadas ao MT5 acontecem nesta thread (a lib não é thread-safe).
 """
 import threading
@@ -115,6 +118,7 @@ class LiveFeed:
         self.candle_duration = pd.Timedelta(hours=timeframe_hours(self.timeframe))
         self.friday_close = candle_predictions.friday_close_of_table(self.engine, self.bronze_table,
                                                                      self.candle_duration)
+        self.friday_day = None     # dia do último cálculo do fechamento da sexta (recalculado 1x por dia)
         self.instrument = current_instrument()
         self.state = LiveState()
 
@@ -163,13 +167,11 @@ class LiveFeed:
         self.state.last_closed = closed_dt.strftime("%Y-%m-%d %H:%M:%S")
         self.publish({"type": "closed", "candles": [candle_dict(r) for _, r in closed.tail(3).iterrows()]})
 
-        history = bronze.read_bronze(self.engine, self.bronze_table)
-        self.friday_close = candle_predictions.friday_close(history, self.candle_duration)
-        if predictions.resolve(self.engine, self.pred_table, history, self.horizons):
-            self.publish({"type": "predictions_updated"})
-        if self.candle_model is not None and candle_predictions.resolve(self.engine, self.candle_table, history,
-                                                                        self.candle_target):
-            self.publish({"type": "candle_predictions_updated"})
+        if self.friday_day != closed_dt.normalize():    # depende da base inteira: muda (quase) nunca
+            self.friday_close = candle_predictions.friday_close_of_table(self.engine, self.bronze_table,
+                                                                         self.candle_duration)
+            self.friday_day = closed_dt.normalize()
+        self.resolve_pending()
 
         self.state.prediction_note = self.state.candle_note = None
         delay = (now - (closed_dt + self.candle_duration)) / self.candle_duration     # em candles
@@ -181,6 +183,24 @@ class LiveFeed:
         else:
             self.predict(closed_dt)
         self.publish({"type": "status", "status": self.state.to_dict()})
+
+    def resolve_pending(self) -> None:
+        """Resolve as previsões pendentes com a bronze desde a pendente mais antiga (mais `reference_window` candles antes,
+        para a referência de amplitude do alvo do formato do candle); os alvos só olham para a frente a partir daí."""
+        starts = {"direcao": predictions.oldest_pending(self.engine, self.pred_table, self.horizons)}
+        if self.candle_model is not None:
+            starts["formato"] = candle_predictions.oldest_pending(self.engine, self.candle_table,
+                                                                  self.candle_target.outputs)
+        if all(v is None for v in starts.values()):
+            return
+        before = (self.candle_target.reference_window or 0) if self.candle_model is not None else 0
+        history = bronze.read_bronze_range(self.engine, self.bronze_table,
+                                           start=min(v for v in starts.values() if v is not None), before=before)
+        if starts["direcao"] is not None and predictions.resolve(self.engine, self.pred_table, history, self.horizons):
+            self.publish({"type": "predictions_updated"})
+        if starts.get("formato") is not None and candle_predictions.resolve(self.engine, self.candle_table, history,
+                                                                            self.candle_target):
+            self.publish({"type": "candle_predictions_updated"})
 
     def predict(self, closed_dt: pd.Timestamp) -> None:
         length = max(m.sequence_length for m in (self.model, self.candle_model) if m is not None)

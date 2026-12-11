@@ -18,8 +18,8 @@ from ncp.features.build import groups_of
 from ncp.features.target import output_label, target_column, target_spec
 from ncp.live import candle_predictions
 from ncp.live.model_loader import LiveCandleModel
-from ncp.live.performance import MIN_WEEKS, clean
-from ncp.training.dataset import load_training_data, model_features, purge_candles
+from ncp.live.performance import MIN_WEEKS, NAIVE_BASELINES, baseline_data, cached_baselines, clean, oos_data
+from ncp.training.dataset import model_features, purge_candles
 from ncp.training.metrics import block_bootstrap_diff, pinball, quantile_metrics
 from ncp.training.pyfunc_model import shape_column
 from ncp.training.run_baselines import fit_model, model_columns, scheme_from_name, week_block
@@ -126,17 +126,26 @@ def compute(model: LiveCandleModel, engine=None, data: pd.DataFrame | None = Non
     engine = engine or bronze.get_engine()
     table = candle_predictions.candle_table(s["market"]["symbol"], s["market"]["timeframe"], model.target)
     candle_predictions.ensure_table(engine, table, model.outputs, model.quantiles)
-    if data is None:
-        data = load_training_data(bronze.read_bronze(engine, bronze.bronze_table(s["market"]["symbol"],
-                                                                                 s["market"]["timeframe"])),
-                                  groups=groups_of(model.feature_columns), target=target)
-    data = data.assign(_pos=np.arange(len(data)))
     cutoff = pd.Timestamp(model.trained_until)
+    groups = groups_of(model.feature_columns)
+    reg = registered(engine, table, model)
+
+    def fit(train_data):
+        return baseline_models(train_data, cutoff, perf["candle_baseline"], target, model_features(train_data))
+
+    if data is None:      # app: só o trecho fora da amostra; linha de base uma vez por versão (ver ncp.live.performance)
+        btable = bronze.bronze_table(s["market"]["symbol"], s["market"]["timeframe"])
+        data = oos_data(engine, btable, cutoff, reg["datetime"].min() if len(reg) else None, groups, target)
+        base_groups = () if perf["candle_baseline"].split("__")[0] in NAIVE_BASELINES else groups
+        key = (f"formato:{target.name}", perf["candle_baseline"], str(cutoff), purge_candles(target),
+               tuple(target.outputs), tuple(target.quantiles), tuple(base_groups), s["market"]["train_start"])
+        base = cached_baselines(model, key, lambda: fit(baseline_data(engine, btable, cutoff, base_groups, target)))
+    else:
+        base = fit(data)
+    data = data.assign(_pos=np.arange(len(data)))
     feats = model_features(data)
-    base = baseline_models(data, cutoff, perf["candle_baseline"], target, feats)
 
     rec = reconstruct(model, data, cutoff)
-    reg = registered(engine, table, model)
     columns = [shape_column(o, q) for o in model.outputs for q in model.quantiles]
     report = {
         "versao": model.version, "treinado_ate": model.trained_until, "receita": model.recipe,

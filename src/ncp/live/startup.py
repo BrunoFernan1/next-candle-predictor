@@ -5,9 +5,11 @@
 (ncp.live.server, que grava as etapas dele pelo mesmo `Progress`). No topo só há biblioteca padrão e ncp.config: a
 1ª etapa é gravada antes das bibliotecas pesadas (pandas, mlflow...).
 O progresso nunca derruba o app: falha ao gravar o arquivo é ignorada.
+O processo roda com prioridade "abaixo do normal" (`lower_priority`): os outros programas passam na frente na CPU.
 """
 import json
 import os
+import sys
 import time
 import tomllib
 from pathlib import Path
@@ -25,6 +27,24 @@ def app_version() -> str:
             return tomllib.load(f)["project"]["version"]
     except (OSError, KeyError, tomllib.TOMLDecodeError):
         return "?"
+
+
+BELOW_NORMAL_PRIORITY_CLASS = 0x4000
+
+
+def lower_priority() -> bool:
+    """Prioridade "abaixo do normal" para este processo (Windows; aprovado em 2026-12-11): o app só usa a CPU que os
+    outros programas deixam livre. O MT5 é outro processo e não muda. Devolve se conseguiu."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.SetPriorityClass.restype = wintypes.BOOL
+    return bool(k32.SetPriorityClass(k32.GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS))
 
 
 def startup_steps(n_instruments: int) -> int:
@@ -85,6 +105,7 @@ class Progress:
 
 
 def main() -> None:
+    lower_priority()
     progress = Progress()
     progress.set_total(startup_steps(len(instruments())))
     progress.start("Carregando as bibliotecas…")

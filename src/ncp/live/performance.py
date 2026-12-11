@@ -10,14 +10,23 @@ com a mesma informação que o modelo tinha.
 
 Intervalo e veredito da diferença só com pelo menos MIN_WEEKS semanas (aprovado em 2026-10-24): com uma
 semana só, a reamostragem por semanas não varia e o "intervalo" seria um ponto.
+
+Custo (desde 2026-12-11): as features das previsões reconstruídas saem só do trecho desde `window_candles` antes de
+`treinado_ate` (`performance.window_lookbacks` x `live.features_lookback`), não da bronze inteira; a linha de base é
+treinada UMA vez por versão (os dados até `treinado_ate` não mudam) e guardada na cópia local do modelo
+(`cached_baselines`). Antes, a guia do BTCUSD M5 refazia tudo a cada candle: 17,8 s e +2,1 GB (direção), 32,6 s e
++3,6 GB (formato do candle). Mesmo relatório, conferido nos 2 instrumentos.
 """
 import math
+import pickle
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from ncp.config import get_settings
 from ncp.data import bronze
+from ncp.data.quality import timeframe_hours
 from ncp.features.target import target_column
 from ncp.live import predictions
 from ncp.live.model_loader import LiveModel
@@ -28,6 +37,70 @@ from ncp.training.run_baselines import fit_model, prediction_frame, scheme_from_
 
 SOURCES = ("reconstruido", "registrado")
 MIN_WEEKS = 2   # bootstrap por semanas precisa de pelo menos 2 semanas para variar
+# linhas de base que só leem colunas do conjunto base ou do alvo (treino sem os grupos opcionais de features)
+NAIVE_BASELINES = {"taxa_constante", "persistencia", "quantil_constante", "amplitude_anterior", "amplitude_media",
+                   "amplitude_hora"}
+CACHE_DIR = "linhas_de_base"    # na pasta da cópia local do modelo
+_baselines: dict = {}
+
+
+def candles_per_day() -> int:
+    return int(round(24 / timeframe_hours(get_settings()["market"]["timeframe"])))
+
+
+def window_candles(target=None) -> int:
+    """Candles lidos antes do corte para as previsões reconstruídas: `performance.window_lookbacks` x
+    `live.features_lookback` e, com a referência sazonal do alvo, pelo menos os dias dela."""
+    s = get_settings()
+    n = int(s["performance"]["window_lookbacks"] * s["live"]["features_lookback"])
+    if target is not None and target.seasonal_days:
+        n = max(n, (target.seasonal_days + 2) * candles_per_day())
+    return n
+
+
+def oos_data(engine, table: str, cutoff: pd.Timestamp, first_registered=None, groups=(), target=None) -> pd.DataFrame:
+    """Dataset das previsões fora da amostra: do corte (ou da 1ª previsão gravada, se anterior) até o fim, com
+    `window_candles` candles antes para as features."""
+    start = cutoff if first_registered is None else min(cutoff, pd.Timestamp(first_registered))
+    return load_training_data(bronze.read_bronze_range(engine, table, start=start, before=window_candles(target)),
+                              groups=groups, target=target)
+
+
+def baseline_data(engine, table: str, cutoff: pd.Timestamp, groups=(), target=None) -> pd.DataFrame:
+    """Dataset de treino da linha de base: de `market.train_start` (com `window_candles` de aquecimento antes) até o
+    corte, mais 1 dia depois para os alvos dos últimos candles (que a purga tira do treino)."""
+    s = get_settings()
+    return load_training_data(bronze.read_bronze_range(engine, table, start=pd.Timestamp(s["market"]["train_start"]),
+                                                       end=cutoff, before=window_candles(target),
+                                                       after=candles_per_day() + s["validation"]["purge_candles"]),
+                              groups=groups, target=target)
+
+
+def cached_baselines(model, key: tuple, fit) -> dict:
+    """Linhas de base de uma versão: memória + arquivo em <cópia local>/linhas_de_base/ (chave conferida ao ler). Sem
+    `model.path` (testes), treina sempre."""
+    if not getattr(model, "path", None):
+        return fit()
+    mem = (model.path, *key)
+    if mem in _baselines:
+        return _baselines[mem]
+    path = Path(model.path) / CACHE_DIR / ("_".join(str(k) for k in key[:2]).replace(":", "-") + ".pkl")
+    try:
+        stored = pickle.loads(path.read_bytes())
+        models = stored["models"] if stored.get("key") == key else None
+    except (OSError, pickle.UnpicklingError, EOFError, AttributeError, KeyError, TypeError):
+        models = None
+    if models is None:
+        models = fit()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_bytes(pickle.dumps({"key": key, "models": models}))
+            tmp.replace(path)
+        except OSError:
+            pass
+    _baselines[mem] = models
+    return models
 
 
 def clean(obj):
@@ -147,16 +220,24 @@ def compute(model: LiveModel, engine=None, data: pd.DataFrame | None = None) -> 
     engine = engine or bronze.get_engine()
     table = predictions.predictions_table(s["market"]["symbol"], s["market"]["timeframe"])
     predictions.ensure_table(engine, table, horizons)
-    if data is None:
-        data = load_training_data(bronze.read_bronze(engine, bronze.bronze_table(s["market"]["symbol"],
-                                                                                 s["market"]["timeframe"])))
-    data = data.assign(_pos=np.arange(len(data)))
     cutoff = pd.Timestamp(model.trained_until)
+    purge = s["validation"]["purge_candles"]
+    reg = registered(engine, table, model.version, horizons)
+
+    def fit(train_data):
+        return baseline_models(train_data, cutoff, perf["baseline"], horizons, purge, model_features(train_data))
+
+    if data is None:      # app: só o trecho fora da amostra; linha de base uma vez por versão
+        btable = bronze.bronze_table(s["market"]["symbol"], s["market"]["timeframe"])
+        data = oos_data(engine, btable, cutoff, reg["datetime"].min() if len(reg) else None)
+        key = ("direcao", perf["baseline"], str(cutoff), purge, tuple(horizons), s["market"]["train_start"])
+        base = cached_baselines(model, key, lambda: fit(baseline_data(engine, btable, cutoff)))
+    else:
+        base = fit(data)
+    data = data.assign(_pos=np.arange(len(data)))
     feats = model_features(data)
-    base = baseline_models(data, cutoff, perf["baseline"], horizons, s["validation"]["purge_candles"], feats)
 
     rec = reconstruct(model, data, cutoff)
-    reg = registered(engine, table, model.version, horizons)
     report = {
         "versao": model.version, "treinado_ate": model.trained_until, "receita": model.recipe,
         "vantagem_comprovada": model.proven_edge, "linha_de_base": perf["baseline"],

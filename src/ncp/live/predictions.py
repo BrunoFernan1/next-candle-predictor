@@ -62,6 +62,15 @@ def read_predictions(engine, table, limit: int | None = None) -> pd.DataFrame:
     return df.sort_values("candle_datetime").reset_index(drop=True)
 
 
+def oldest_pending(engine, table, horizons) -> pd.Timestamp | None:
+    """Candle mais antigo com algum horizonte pendente (None = nada pendente): de onde a resolução precisa da bronze."""
+    cond = " OR ".join(f"status_{n} = :p" for n in horizons)
+    with engine.connect() as con:
+        value = con.execute(sqlalchemy.text(f"SELECT MIN(candle_datetime) FROM {table} WHERE {cond}"),
+                            {"p": STATUS_PENDING}).scalar()
+    return pd.Timestamp(value) if value else None
+
+
 def resolve(engine, table, bronze_df: pd.DataFrame, horizons) -> int:
     """Preenche resultados pendentes usando os candles fechados da bronze. Retorna quantos resolveu."""
     preds = read_predictions(engine, table)
