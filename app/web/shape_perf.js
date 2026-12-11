@@ -113,6 +113,7 @@
     if (!r) return;
     renderHorizons();
     $("sp-updated").textContent = `dados até ${dt(r.dados_ate)} · ${int(r.previsoes.reconstruido)} previsões reconstruídas · ${int(r.previsoes.registrado)} registradas ao vivo`;
+    renderVerdict(r);
     renderSummary(r);
     renderMetrics(r);
     renderEvolution();
@@ -130,15 +131,15 @@
       : r.mlflow_online ? `<a href="${r.mlflow_link}" target="_blank" rel="noopener">abrir run no MLflow ↗</a>`
         : `MLflow desligado<small>rode scripts\\start_mlflow.bat para abrir a run</small>`;
     $("sp-facts").innerHTML = [
-      ["Receita", `${recipeLabel(r.receita)}<small>quantis ${r.quantis.map((q) => pct(q, 0)).join(" · ")}</small>`],
-      ["Treinado até", dt(r.treinado_ate) + "<small>só candles depois disso entram aqui</small>"],
-      ["Calibração da faixa", `${r.calibracao_periodo ?? "—"}<small>meses usados para ajustar a largura da faixa</small>`],
-      ["Vantagem sobre as linhas de base", edge(r)],
-      ["Linha de base comparada", recipeLabel(r.linha_de_base) + "<small>treinada só com dados até o treino do modelo</small>"],
-      ["Checagem de skew treino × ao vivo", skew],
+      ["Receita", recipeLabel(r.receita), `Quantis ${r.quantis.map((q) => pct(q, 0)).join(" · ")}.`],
+      ["Treinado até", dt(r.treinado_ate), "Só candles fechados depois disso entram nas métricas desta guia."],
+      ["Calibração da faixa", r.calibracao_periodo ?? "—", "Meses usados para ajustar a largura da faixa."],
+      ["Vantagem no holdout", edge(r)],
+      ["Linha de base comparada", recipeLabel(r.linha_de_base), "Treinada só com dados até o treino do modelo."],
+      ["Skew treino × ao vivo", skew, "Previsões gravadas ao vivo comparadas com as recalculadas agora."],
       ["Referência", ref ? ref.origem : "indisponível<small>ligue o MLflow e reinicie o app</small>"],
       ["Run de referência", link],
-    ].map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
+    ].map(([k, v, hint]) => `<div><dt${hint ? ` title="${hint}"` : ""}>${k}</dt><dd>${v}</dd></div>`).join("");
   }
 
   function edge(r) {
@@ -147,6 +148,43 @@
     if (rejected.length < r.saidas.length)   // aprovação parcial: o app só mostra as saídas aprovadas
       return status("good", "✓", "comprovada nas saídas mostradas") + `<small>não aprovada(s), não mostrada(s): ${rejected.map((s) => nameOf(s.saida)).join(", ")}</small>`;
     return status("warn", "⚠", "não comprovada");
+  }
+
+  // ------------------------------------------------------------------ veredito: todas as saídas contra a linha de base
+  const SHORT = { maxima: "Máx", minima: "Mín", amplitude: "Amp" };
+  const item = (cls, icon, label, text) => `<span class="v-item ${cls}"><span class="ic">${icon}</span>${label} <small>${text}</small></span>`;
+  function renderVerdict(r) {
+    const ss = src().saidas, el = $("sp-verdict"), outs = r.saidas.map((x) => x.saida);
+    const n = outs.reduce((a, o) => a + (ss[o]?.n ?? 0), 0);
+    const where = state.source === "reconstruido" ? "fora da amostra" : "ao vivo";
+    if (!n) {
+      el.className = "card verdict idle";
+      el.innerHTML = `<div class="v-head"><b><span class="ic">–</span>Ainda sem candles com resultado ${where}</b></div>`;
+      return;
+    }
+    const label = (o) => `${SHORT[info(o).componente] ?? o} +${info(o).n}`;
+    const vs = outs.map((o) => {
+      const d = ss[o]?.diferenca;
+      if (!ss[o]?.n || !d) return ["idle", item("idle", "–", label(o), "sem resultados")];
+      if (d.p_valor === null) return ["noci", item("idle", "–", label(o), "sem intervalo ainda")];
+      if (d.significativo_melhor) return ["good", item("good", "✓", label(o), "melhor")];
+      if (d.significativo_pior) return ["bad", item("bad", "✗", label(o), "pior")];
+      return ["idle", item("idle", "–", label(o), "sem diferença")];
+    });
+    const inside = outs.map((o) => ss[o]?.modelo?.dentro_faixa).filter((v) => v !== null && v !== undefined);
+    const lo = r.quantis[0], hi = r.quantis[r.quantis.length - 1];
+    const better = vs.filter(([c]) => c === "good").length, worse = vs.filter(([c]) => c === "bad").length, all = outs.length;
+    const [cls, icon, head] = vs.every(([c]) => c === "noci") ? ["idle", "–", "Poucas semanas para comparar com a linha de base (o intervalo precisa de 2 ou mais)"]
+      : worse ? ["bad", "✗", `Pior que a linha de base em ${worse} de ${all} saídas`]
+      : better === all ? ["good", "✓", `Melhor que a linha de base nas ${all} saídas`]
+        : better ? ["warn", "⚠", `Melhor que a linha de base em ${better} de ${all} saídas`]
+          : ["warn", "⚠", "Sem vantagem significativa sobre a linha de base"];
+    const weeks = Math.max(...outs.map((o) => ss[o]?.semanas ?? 0));
+    const span = inside.length ? (Math.max(...inside) - Math.min(...inside) < 5e-4 ? pct(inside[0]) : `${pct(Math.min(...inside))} a ${pct(Math.max(...inside))}`) : "—";
+    el.className = `card verdict ${cls}`;
+    el.innerHTML = `<div class="v-head"><b><span class="ic">${icon}</span>${head}</b><span>${where} · ${int(n)} avaliações · ${weeks} semana${weeks === 1 ? "" : "s"}</span></div>
+      <div class="v-label">Contra a linha de base (pinball)</div><div class="v-items">${vs.map((x) => x[1]).join("")}</div>
+      <div class="v-label">Dentro da faixa de ${pct(hi - lo, 0)}</div><div class="v-items"><span class="v-item idle">${span} <small>das máximas, mínimas e amplitudes (ideal ${pct(hi - lo, 0)})</small></span></div>`;
   }
 
   function verdict(d, weeks) {
@@ -196,8 +234,15 @@
       localization: { locale: "pt-BR", priceFormatter: (p) => signed(p, 4) },
       handleScroll: false, handleScale: false,
     });
-    state.evo.subscribeCrosshairMove((param) => legendEvo(param.time ? param.seriesData : null));
+    window.NCP.crosshairTip(state.evo, $("sp-evo-chart"), $("sp-evo-tip"), (param) => {
+      const rows = outputs().map((o) => [o, state.evoSeries[o] && param.seriesData.get(state.evoSeries[o])?.value]).filter(([, v]) => v !== undefined);
+      return rows.length ? `<div class="tip-head">Semana de ${weekLabel(param.time)}</div>` + rows.map(([o, v]) =>
+        `<div class="tip-row"><span class="tip-line" style="background:${colorOf(o)}"></span><b>${signed(v, 5)}</b> ${nameOf(o)}</div>`).join("") : null;
+    });
   }
+  const pad = (n) => String(n).padStart(2, "0");
+  const weekLabel = (t) => (typeof t === "string" ? dt(t)
+    : typeof t === "object" ? `${pad(t.day)}/${pad(t.month)}/${t.year}` : dt(new Date(t * 1000).toISOString().slice(0, 10)));
 
   function series(o) {
     if (!state.evoSeries[o]) {
@@ -213,15 +258,6 @@
     return state.evoSeries[o];
   }
 
-  function legendEvo(seriesData) {
-    const evo = src().evolucao;
-    $("sp-evo-legend").innerHTML = outputs().map((o) => {
-      const pts = evo[o] ?? [];
-      const v = seriesData ? seriesData.get(state.evoSeries[o])?.value : pts[pts.length - 1]?.value;
-      return `<span><span class="line" style="background:${colorOf(o)}"></span>${nameOf(o)} <b>${v === undefined ? "—" : signed(v, 5)}</b></span>`;
-    }).join("");
-  }
-
   function renderEvolution() {
     const evo = src().evolucao;
     const any = outputs().some((o) => (evo[o] ?? []).length);
@@ -229,7 +265,6 @@
     $("sp-evo-chart").hidden = !any;
     if (!any) {
       $("sp-evo-empty").innerHTML = "<div>Sem semanas avaliadas ainda.</div>";
-      $("sp-evo-legend").innerHTML = "";
       $("sp-evo-table").innerHTML = "";
       return;
     }
@@ -242,7 +277,6 @@
       series(o).setData(pts.map((p) => ({ time: p.time, value: p.value })));
     }
     state.evo.timeScale().fitContent();
-    legendEvo(null);
     const weeks = [...new Set(outputs().flatMap((o) => (evo[o] ?? []).map((p) => p.time)))].sort();
     const val = (o, w) => (evo[o] ?? []).find((p) => p.time === w)?.value;
     $("sp-evo-table").innerHTML = `<thead><tr><th>Semana (início)</th>${outputs().map((o) => `<th>${nameOf(o)}</th>`).join("")}</tr></thead><tbody>` +

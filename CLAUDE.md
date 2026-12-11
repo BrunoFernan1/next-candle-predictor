@@ -147,7 +147,7 @@ em um gráfico de candlesticks. A decisão de operar é sempre do usuário, manu
 - Retreino mensal via .bat manual; busca completa de hiperparâmetros só sob demanda.
 
 ## Estrutura
-config/ · src/ncp/{data,features,training,live} · app/web/ · scripts/ · tests/ ·
+config/ · src/ncp/{data,features,training,live} · app/web/ · scripts/ · tests/ · README.md + docs/images/ (capturas do app) · LICENSE (MIT) ·
 infra/mlflow/ (banco e artefatos do MLflow, fora do git) · data/ (SQLite, fora do git)
 
 ## Fases
@@ -267,8 +267,8 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
 - Sequência no app: o alvo vem do modelo carregado (v1 = 1 candle, v2 e v3 = 3 candles, v3 com `barras`; trocar =
   promover). Gráfico
   com até 3 faixas (t+1..t+3) nas posições dos candles, rótulos máx/mín no eixo só de t+1, "Faixas anteriores"
-  só de t+1; card "Próximos candles" (tabela por candle); leitura sob o cursor com as faixas previstas 1, 2 e 3
-  candles antes. Saídas que cairiam na semana seguinte ficam ocultas (`valido`; `FridayClose` = horário mais comum do
+  só de t+1; bloco "Previsão" do painel (máxima/mínima/amplitude de t+1..t+3); caixa flutuante sob o cursor com as
+  faixas previstas 1, 2 e 3 candles antes. Saídas que cairiam na semana seguinte ficam ocultas (`valido`; `FridayClose` = horário mais comum do
   último candle de sexta na bronze + duração do candle: Ger40 21h, BTC 22:55; t+n é da semana seguinte se o candle + n x
   duração passa desse horário; até 2026-12-10 só em horas inteiras). Guia Desempenho com seletor de candle (cor = componente). Retreino usa o alvo do
   champion (tag `alvo`) e herda a aprovação por saída.
@@ -289,11 +289,12 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
 - Visual do formato do candle (7b): plugin `ShapeBands` (primitive do Lightweight Charts, em `app.js`) desenha
   na posição do candle previsto a faixa de 80% da máxima e da mínima (lavado neutro `--ghost-wash`, sem cor de
   direção) e as medianas (traços), ATRÁS dos candles; medianas também como rótulos "máx/mín" no eixo de preço.
-  Botões "Formato": "Próximo candle" (ligado) e "Faixas anteriores" (localStorage `ncp.shape`); a leitura sob o
-  cursor mostra a faixa prevista para o candle e, se resolvido, o real com ✓ dentro / ✗ fora. Card "Próximo
-  candle" (pontos e níveis) e chip "Formato"; o card/chip/aviso do modelo de direção passaram a dizer "Direção".
-- Marcadores de estrutura (Brooks) no gráfico do app: botões "Estrutura" (`GET /api/structure`,
-  `ncp.live.structure`) usam as MESMAS funções das features; servem para o usuário conferir as regras.
+  Menu "Camadas": "Faixas dos próximos candles" e "Faixas anteriores", as duas ligadas por padrão (localStorage
+  `ncp.shape`; as anteriores desde 2026-12-11, ligadas 1x também para quem já tinha salvo: `ncp.shape_past_padrao`); a caixa
+  flutuante sob o cursor mostra a faixa prevista para o candle e, se resolvido, o real com ✓ dentro / ✗ fora.
+- Marcadores de estrutura (Brooks) no gráfico do app: menu "Camadas", seção Estrutura (`GET /api/structure`,
+  `ncp.live.structure`) usam as MESMAS funções das features; servem para o usuário conferir as regras (desde
+  2026-12-11 só os marcadores: a caixa flutuante do gráfico não mostra mais a parte "Estrutura", pedido do usuário).
 - Testes: `venv\Scripts\python.exe -m pytest`.
 - Linhas de base (MLflow rodando): `scripts\train_baselines.bat --stage walk-forward`
   (~3–3,5 h; retomável, cache em `data/walk_forward/`) e depois
@@ -351,6 +352,62 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   antes ficava um buraco na bronze). Hora atual do servidor =
   relógio do PC em `market.server_timezone`. Front-end em `app/web/` (tema escuro, alta azul /
   baixa vermelho, validado com a skill dataviz); Lightweight Charts 5.2.1 em `app/web/vendor/`.
+  UX (branch `ux-app`, 2026-12-11, aprovada pelo usuário: gráfico limpo, fácil de navegar e de decidir): menu lateral
+  retrátil (marca Next Candle + guias Gráfico/Desempenho com ícones de contorno branco; recolhido = só os ícones, 56 px x
+  184 px aberto; botão "Recolher menu" no pé; lembrado em localStorage `ncp.nav`, aplicado no <head> antes de desenhar;
+  telas com até 1100 px: sempre recolhido); em 1366 px com o menu aberto o log abaixo do gráfico rola para o lado
+  (precisa de 820 px, tem 726; recolhido cabe). Topo com os botões de ativo no CENTRO e, à direita, "Reiniciar app",
+  UM indicador de status ("Ao vivo", "Mercado fechado", "MT5 desconectado",
+  "Modelo indisponível"; detalhes, versões e avisos ao clicar) e o relógio. Gráfico SEM volume e sem textos acima ou
+  abaixo da área plotada: detalhes do candle numa caixa flutuante sob o cursor (`NCP.crosshairTip` em
+  `app/web/common.js`, também nos gráficos de Evolução do Desempenho) e as camadas (setas de direção, faixas do formato,
+  estrutura) num menu "Camadas" com a legenda (localStorage `ncp.dir`, `ncp.shape`, `ncp.struct`); setas de direção
+  sem texto (cor = resultado). Painel à direita (380 px), sem rolar a página (compacto em telas com até 860 px de altura):
+  faixa "agora" (próximo fechamento com contagem regressiva; em falha, o motivo, que só aparece ali), UM bloco "Previsão"
+  (2026-12-11, pedido do usuário; substituiu os cartões "Próximos candles" e "Direção"): linhas Próximo/+2/+3, colunas
+  Direção (seta + chance; contorno = faixa mais confiante, a que ganha seta no gráfico) | Máxima | Mínima (medianas em
+  PREÇO, escolha do usuário) | Amplitude (pts); as 3 linhas com o mesmo estilo (pedido do usuário); faixa de 80% e distância até o fechamento
+  ao passar o mouse (`data-hint`, `NCP.hoverTips`: caixa fixa na tela, também para os ⓘ); "—" com o motivo onde não há
+  saída (não aprovada, semana seguinte, modelo fora) — e, logo abaixo, "Taxa de Acerto (últimas 20 previsões)"
+  (2026-12-11, pedido do usuário): mesmas linhas e colunas, "65% (13/20)" = acertos nas últimas
+  `HIT_WINDOW` (=20) previsões AO VIVO já apuradas de cada linha, só do ativo aberto, todas as versões do modelo (uma
+  por candle); direção = status do servidor (pendentes e sem resultado de fim de semana fora); máxima/mínima/amplitude =
+  real dentro da faixa de 80% (`insideBand`, mesma regra da caixa flutuante; só saídas aprovadas e da mesma semana;
+  esperado ~80% por construção); calculado na página com as listas de /api/predictions e /api/candle_predictions
+  (conferido com um cálculo independente em Python: iguais nos 2 ativos); no rodapé desse bloco, o veredito de cada
+  modelo, sempre visível ("Direção: só para acompanhar" quando não há vantagem comprovada ou o acerto da faixa mais
+  confiante da referência não cobre o breakeven: `/api/status` -> `model.utility`, `ncp.live.server.utility_of`;
+  números no ⓘ). Textos dos ⓘ e das dicas do painel curtos e objetivos (pedido do usuário). Abaixo do gráfico,
+  "Últimas 10 Previsões" (log recolhível, SEMPRE fechado ao abrir a página, sem lembrar; legenda mínima ✓ acerto ✗ erro
+  ● pendente; substituiu "Últimas 10 Direções Previstas" do painel): 1 linha por
+  candle, grupos Próximo/+2/+3 com Direção | Máxima | Mínima | Amplitude (medianas + ✓/✗/●; faixa e real ao passar o
+  mouse; clique no candle leva o gráfico até ele). Em 1366x768 com o log aberto o gráfico fica com ~320 px. Explicações viram ⓘ (`data-info`). Instrumento sem modelo: `model.disabled` / `candle_model.disabled`
+  escondem as colunas daquele modelo (não é falha). Botão "Reiniciar app" no topo (confirmação só com a pergunta):
+  POST /api/restart (só com o cabeçalho `X-NCP-Acao: reiniciar`, que outro site não consegue enviar) ->
+  `ncp.live.restart` (processo separado, sem janela) espera o app terminar e roda `start "Next Candle" /min cmd /c
+  scripts\open_app.bat --sem-navegador` (janela nova MINIMIZADA, como a do atalho, que também abre minimizado; splash
+  sem abrir outra aba); o servidor (`uvicorn.Server`, `app.state.exit_server`) se encerra limpo. A página fica só com o
+  fundo escuro e "Reiniciando o app…" com ícone girando no centro (`#restart-overlay`), espera um `pid` novo em
+  /api/meta e recarrega (limite de 90 s, o da splash; depois, "O app não voltou"). Janelas do cmd: `start` com um .bat
+  direto usa `cmd /K` e a janela ficava aberta depois do app (uma a mais a cada reinício; 2026-12-11) -> `cmd /c` +
+  `exit` no fim do open_app.bat. O Windows desta máquina abre o cmd no Windows Terminal; com `/min` a janela nova é a
+  do console clássico, minimizada (conferido). Testado com um servidor de testes: o antigo terminou 0,3–0,7 s depois
+  do pedido e a página voltou sozinha. Desempenho: resumo no topo de cada modelo
+  (contra a linha de base + acerto x breakeven / dentro da faixa), sem legendas acima dos gráficos (rótulos nas pontas;
+  Calibração com rótulos na margem direita) e "Modelo em uso" no fim. `tests/test_web.py` confere que todo id usado
+  pelos scripts existe na página. Página e /static com `Cache-Control: no-cache` e cada arquivo da página com
+  `?v=<data do arquivo>` (`ncp.live.server.versioned_page`): antes, depois de uma atualização, o F5 trazia a página nova
+  com o app.js velho do cache do navegador (gráfico vazio e "Conectando…"). Erro de script antes de a página terminar de
+  iniciar aparece na faixa "agora" ("A página não terminou de carregar", `NCP.ready` em `common.js`) e preferências
+  salvas com tipo inesperado voltam ao padrão. `localhost` e `127.0.0.1` têm cache e localStorage separados no navegador.
+  Médias no gráfico (2026-12-11, pedido do usuário): seção "Médias" do menu Camadas, EMA20 (cinza, `--ema`) e SMA200
+  (laranja `--sma` #ff9810, validado contra alta/baixa/EMA: CVD ΔE 13,6, normal 15,5) pelo fechamento, períodos de
+  `features.moving_averages`, LIGADAS por padrão (localStorage `ncp.ma`, chave nova para valer também a quem já tinha
+  camadas salvas); valores na caixa flutuante. Vêm em `/api/candles` (`ncp.live.feed.chart_candles`, mesmas fórmulas
+  das features `medias`; lê `live.features_lookback` (>= sma) candles antes do trecho): iguais aos da bronze inteira nos
+  2 ativos (EMA diferença 0, SMA até 1,5e-11), 57–68 ms. Candle em formação: valor provisório calculado no navegador.
+  Antes a EMA vinha de `/api/structure`, que lê e calcula a bronze inteira (BTC ~8 s e +517 MB a cada candle novo;
+  Ger40 0,5 s; continua assim para os marcadores de estrutura, desligados por padrão).
 - Guia Desempenho (`#desempenho` no app; `ncp.live.performance`, `GET /api/performance`): métricas do
   champion carregado em duas fontes — **fora da amostra** (previsões recalculadas para TODOS os candles
   depois de `treinado_ate`, nunca gravadas) e **ao vivo** (log `predictions_*`). Linha de base

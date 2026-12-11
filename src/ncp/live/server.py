@@ -10,25 +10,50 @@ shape_performance, que trazem o treino das linhas de base) só é importado quan
 import asyncio
 import math
 import os
+import re
+import sys
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 import pandas as pd
 import sqlalchemy
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from ncp.config import PROJECT_ROOT, default_instrument, get_settings, instrument_settings, instruments, use_instrument
 from ncp.data import bronze
 from ncp.data.quality import timeframe_hours
 from ncp.live import candle_predictions, predictions, structure
-from ncp.live.feed import FeedLoop, LiveFeed, candle_dict
+from ncp.live.feed import FeedLoop, LiveFeed, chart_candles
 from ncp.live.model_loader import LiveCandleModel, LiveModel, load_candle_model, load_champion, mlflow_available
 from ncp.live.startup import Progress
 
 WEB_DIR = PROJECT_ROOT / "app" / "web"
+# Página e arquivos do front-end sempre revalidados (ETag/Last-Modified -> 304 quando nada mudou). Sem isso o navegador
+# reaproveita cópias antigas por heurística e, depois de uma atualização, mistura a página nova com scripts velhos
+# (aconteceu em 2026-12-11: gráfico vazio e "Conectando…").
+NO_CACHE = {"Cache-Control": "no-cache"}
+
+
+class WebFiles(StaticFiles):
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(NO_CACHE)
+        return response
+
+
+def versioned_page(html: str, web_dir=None) -> str:
+    """Cada /static/<arquivo> da página ganha ?v=<data do arquivo>: uma atualização muda a URL e nenhuma cópia antiga
+    (nem as que o navegador guardou antes do no-cache) é usada."""
+    web_dir = web_dir or WEB_DIR
+
+    def version(match: re.Match) -> str:
+        path = web_dir / match.group(2)
+        return f'{match.group(1)}/static/{match.group(2)}?v={path.stat().st_mtime_ns}"' if path.is_file() else match.group(0)
+
+    return re.sub(r'((?:src|href)=")/static/([^"?#]+)"', version, html)
 
 
 class Hub:
@@ -54,16 +79,31 @@ def _clean(v):
     return None if isinstance(v, float) and math.isnan(v) else v
 
 
-def model_info(model: LiveModel | None, error: str | None) -> dict:
+def utility_of(reference: dict | None) -> dict | None:
+    """Acerto x breakeven na faixa mais confiante, por horizonte, da referência fora da amostra da versão (holdout ou
+    retreino; `cobertura` do meta.json). None sem referência (cópia local baixada com o MLflow desligado)."""
+    cov = (reference or {}).get("cobertura") or []
+    if not cov:
+        return None
+    top = min(c["cobertura"] for c in cov)
+    rows = sorted((c for c in cov if abs(c["cobertura"] - top) < 1e-9), key=lambda c: c["horizonte"])
+    return {"origem": reference.get("origem"), "faixa": top,
+            "horizontes": [{"n": int(c["horizonte"]), "acerto": _clean(c.get("taxa_acerto")),
+                            "breakeven": _clean(c.get("breakeven")), "pontos_medio": _clean(c.get("pontos_liquidos_medio"))}
+                           for c in rows]}
+
+
+def model_info(model: LiveModel | None, error: str | None, disabled: bool = False) -> dict:
+    """`disabled`: o instrumento não usa este modelo (configuração), não é falha."""
     if model is None:
-        return {"ok": False, "error": error}
+        return {"ok": False, "error": error} | ({"disabled": True} if disabled else {})
     return {"ok": True, "version": model.version, "source": model.source, "proven_edge": model.proven_edge,
-            "trained_until": model.trained_until, "warnings": model.warnings}
+            "trained_until": model.trained_until, "warnings": model.warnings, "utility": utility_of(model.reference)}
 
 
-def candle_model_info(model: LiveCandleModel | None, error: str | None) -> dict:
+def candle_model_info(model: LiveCandleModel | None, error: str | None, disabled: bool = False) -> dict:
     if model is None:
-        return {"ok": False, "error": error}
+        return {"ok": False, "error": error} | ({"disabled": True} if disabled else {})
     return {"ok": True, "version": model.version, "source": model.source, "proven_edge": model.proven_edge,
             "trained_until": model.trained_until, "target": model.target, "outputs": model.outputs,
             "approved_outputs": model.approved_outputs, "horizons": model.horizons,
@@ -128,8 +168,10 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
             publish = lambda m, inst=name: loop.call_soon_threadsafe(hub.queue.put_nowait, m | {"instrumento": inst})
             feed = LiveFeed(live_model, publish, engine=engine, candle_model=shape_model)
             progress.done(f"{label} · histórico lido")
-            feed.state.model = model_info(live_model, error)
-            feed.state.candle_model = candle_model_info(shape_model, shape_error)
+            live = get_settings()["live"]
+            feed.state.model = model_info(live_model, error, disabled=not live.get("direction_model", True))
+            feed.state.candle_model = candle_model_info(shape_model, shape_error,
+                                                        disabled=not live.get("candle_model"))
             return feed
 
     @asynccontextmanager
@@ -156,7 +198,7 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
         pump.cancel()
 
     app = FastAPI(title="Next Candle Predictor", lifespan=lifespan)
-    app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+    app.mount("/static", WebFiles(directory=WEB_DIR), name="static")
 
     def desk_of(instrumento: str | None) -> Desk:
         name = instrumento or default_instrument()
@@ -166,7 +208,7 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
 
     @app.get("/")
     def index():
-        return FileResponse(WEB_DIR / "index.html")
+        return HTMLResponse(versioned_page((WEB_DIR / "index.html").read_text(encoding="utf-8")), headers=NO_CACHE)
 
     @app.get("/api/meta")
     def meta(instrumento: str | None = None):
@@ -178,7 +220,9 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
                     "timeframe_minutes": timeframe_hours(tf) * 60, "instrumento": desk.name,
                     "instrumentos": [instrument_label(n) for n in desks],
                     "coverage_bands": settings["report"]["coverage_bands"],
-                    "poll_seconds": settings["live"]["poll_seconds"], "timezone": settings["market"]["server_timezone"]}
+                    "poll_seconds": settings["live"]["poll_seconds"], "timezone": settings["market"]["server_timezone"],
+                    "moving_averages": {k: settings["features"]["moving_averages"][k] for k in ("ema", "sma")},
+                    "pid": os.getpid()}   # muda a cada início: a página sabe quando o app reiniciado voltou
 
     @app.get("/api/status")
     def status(instrumento: str | None = None):
@@ -188,10 +232,10 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
     def candles(instrumento: str | None = None, limit: int | None = None):
         desk = desk_of(instrumento)
         with use_instrument(desk.name):
-            n = limit or get_settings()["live"]["chart_candles"]
-        df = pd.read_sql(f"SELECT * FROM {desk.bronze_table} ORDER BY datetime DESC LIMIT :n", engine,
-                         params={"n": int(n)}).iloc[::-1]
-        out = [candle_dict(r) for _, r in df.iterrows()]
+            settings = get_settings()
+            n = limit or settings["live"]["chart_candles"]
+            ma = settings["features"]["moving_averages"]
+            out = chart_candles(engine, desk.bronze_table, n, ma["ema"], ma["sma"], settings["live"]["features_lookback"])
         forming = desk.feed.state.forming
         if forming and (not out or forming["time"] > out[-1]["time"]):
             out.append(forming)
@@ -294,6 +338,21 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
                 report = desk.shape_cache["report"]
         return with_link(report)
 
+    @app.post("/api/restart")
+    async def restart_app(request: Request):
+        """Botão "Reiniciar app": abre o app de novo numa janela nova (ncp.live.restart) e encerra este processo.
+        Só aceita o pedido da própria página: o cabeçalho X-NCP-Acao exige permissão de CORS, que o app não dá."""
+        if request.headers.get("x-ncp-acao") != "reiniciar":
+            raise HTTPException(403, "Pedido de reinício sem o cabeçalho da página do app.")
+        exit_server = getattr(app.state, "exit_server", None)
+        if exit_server is None:
+            raise HTTPException(409, "Reinício indisponível: o app não foi iniciado pelo atalho ou pelo start_app.bat.")
+        from ncp.live import restart as relaunch
+
+        relaunch.spawn(os.getpid())
+        asyncio.get_running_loop().call_later(0.3, exit_server)   # depois de a resposta sair
+        return {"ok": True, "pid": os.getpid()}
+
     @app.websocket("/ws")
     async def ws(websocket: WebSocket):
         name = websocket.query_params.get("instrumento") or default_instrument()
@@ -321,9 +380,19 @@ def main(progress: Progress | None = None) -> None:
 
     lower_priority()
     progress = progress or Progress(path=None)
+    app = create_app(progress=progress)
+    # uvicorn.Server em vez de uvicorn.run: o botão "Reiniciar app" pede o encerramento limpo (lifespan: para o laço do
+    # MT5) por app.state.exit_server. Como no uvicorn.run, início que falhou sai com SystemExit(3).
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=get_settings()["live"]["port"],
+                                           log_level="warning", timeout_graceful_shutdown=5))
+    app.state.exit_server = lambda: setattr(server, "should_exit", True)
     try:
-        uvicorn.run(create_app(progress=progress), host="127.0.0.1", port=get_settings()["live"]["port"],
-                    log_level="warning")
+        try:
+            server.run()
+        except KeyboardInterrupt:
+            pass
+        if not server.started:
+            sys.exit(3)
     except SystemExit as e:     # o uvicorn sai assim se o início falhar: erro já gravado no lifespan ou porta em uso
         if e.code and progress.state["estado"] != "erro":
             progress.fail("O servidor web não iniciou (porta em uso?). Veja a janela do console.")

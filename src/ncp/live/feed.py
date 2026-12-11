@@ -57,6 +57,26 @@ class LiveState:
         return asdict(self)
 
 
+def chart_candles(engine, table: str, n: int, ema: int, sma: int, warmup: int) -> list[dict]:
+    """Últimos `n` candles fechados para o gráfico, cada um com a EMA e a SMA pelo fechamento (mesmas fórmulas das
+    features `medias`, ncp.features.moving_averages; None onde ainda não há histórico). Lê `warmup` (>= sma) candles a
+    mais antes do trecho: a SMA fica exata e a EMA igual à calculada sobre a bronze inteira (a diferença do ponto de
+    partida encolhe (1 - 2/(ema + 1)) a cada candle). Não lê a bronze inteira (no BTCUSD M5, 858 mil candles)."""
+    df = pd.read_sql(f"SELECT * FROM {table} ORDER BY datetime DESC LIMIT :n", engine,
+                     params={"n": int(n) + max(int(warmup), int(sma))}).iloc[::-1].reset_index(drop=True)
+    close = df["close"]
+    averages = pd.DataFrame({"ema": close.ewm(span=ema, adjust=False).mean().where(df.index + 1 >= ema),
+                             "sma": close.rolling(sma, min_periods=sma).mean()})
+    out = []
+    for i in range(max(0, len(df) - int(n)), len(df)):
+        c = candle_dict(df.iloc[i])
+        for k in ("ema", "sma"):
+            v = averages[k].iloc[i]
+            c[k] = None if pd.isna(v) else float(v)
+        out.append(c)
+    return out
+
+
 def candle_dict(row) -> dict:
     return {"time": pd.Timestamp(row["datetime"]).strftime("%Y-%m-%d %H:%M:%S"),
             "open": float(row["open"]), "high": float(row["high"]), "low": float(row["low"]),

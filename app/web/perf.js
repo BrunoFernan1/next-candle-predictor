@@ -35,7 +35,7 @@
     tabs.forEach((t) => { const on = t === tab; t.classList.toggle("active", on); t.setAttribute("aria-selected", on); $(t.dataset.view).hidden = !on; });
     if (perfVisible() && state.stale) load();
     if (perfVisible() && state.report) renderEvolution();   // o gráfico precisa estar visível para medir o tamanho
-    history.replaceState(null, "", perfVisible() ? "#desempenho" : location.pathname);
+    history.replaceState(null, "", location.pathname + location.search + (perfVisible() ? "#desempenho" : ""));
   }));
   if (location.hash === "#desempenho") tabs.find((t) => t.dataset.view === "view-perf")?.click();
   document.querySelectorAll(".seg-btn[data-source]").forEach((b) => b.addEventListener("click", () => {
@@ -86,6 +86,7 @@
     if (!r) return;
     const counts = r.previsoes;
     $("perf-updated").textContent = `dados até ${dt(r.dados_ate)} · ${int(counts.reconstruido)} previsões reconstruídas · ${int(counts.registrado)} registradas ao vivo`;
+    renderVerdict(r);
     renderSummary(r);
     renderMetrics(r);
     renderEvolution();
@@ -105,13 +106,57 @@
         : `MLflow desligado<small>rode scripts\\start_mlflow.bat para abrir a run</small>`;
     $("perf-facts").innerHTML = [
       ["Receita", recipeLabel(r.receita)],
-      ["Treinado até", dt(r.treinado_ate) + "<small>só candles depois disso entram aqui</small>"],
-      ["Vantagem sobre as linhas de base", r.vantagem_comprovada ? status("good", "✓", "comprovada") : status("warn", "⚠", "não comprovada")],
-      ["Linha de base comparada", recipeLabel(r.linha_de_base) + "<small>treinada só com dados até o treino do modelo</small>"],
-      ["Checagem de skew treino × ao vivo", skew],
+      ["Treinado até", dt(r.treinado_ate), "Só candles fechados depois disso entram nas métricas desta guia."],
+      ["Vantagem no holdout", r.vantagem_comprovada ? status("good", "✓", "comprovada") : status("warn", "⚠", "não comprovada"),
+        "Venceu todas as linhas de base em log-loss no walk-forward e no holdout, com significância."],
+      ["Linha de base comparada", recipeLabel(r.linha_de_base), "Treinada só com dados até o treino do modelo."],
+      ["Skew treino × ao vivo", skew, "Previsões gravadas ao vivo comparadas com as recalculadas agora."],
       ["Referência", ref ? ref.origem : "indisponível<small>ligue o MLflow e reinicie o app</small>"],
       ["Run do modelo", link],
-    ].map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
+    ].map(([k, v, hint]) => `<div><dt${hint ? ` title="${hint}"` : ""}>${k}</dt><dd>${v}</dd></div>`).join("");
+  }
+
+  // ------------------------------------------------------------------ veredito: contra a linha de base e acerto x breakeven
+  const item = (cls, icon, label, text) => `<span class="v-item ${cls}"><span class="ic">${icon}</span>${label} <small>${text}</small></span>`;
+  function renderVerdict(r) {
+    const hs = src().horizontes, ns = horizons(), el = $("perf-verdict");
+    const n = ns.reduce((a, k) => a + (hs[k]?.n ?? 0), 0);
+    const where = state.source === "reconstruido" ? "fora da amostra" : "ao vivo";
+    if (!n) {
+      el.className = "card verdict idle";
+      el.innerHTML = `<div class="v-head"><b><span class="ic">–</span>Ainda sem candles com resultado ${where}</b></div>`;
+      return;
+    }
+    const weeks = Math.max(...ns.map((k) => hs[k]?.semanas ?? 0));
+    const vsBase = ns.map((k) => {
+      const d = hs[k]?.diferenca;
+      if (!hs[k]?.n || !d) return ["idle", item("idle", "–", `+${k}`, "sem resultados")];
+      if (d.p_valor === null) return ["noci", item("idle", "–", `+${k}`, "sem intervalo ainda")];
+      if (d.significativo_melhor) return ["good", item("good", "✓", `+${k}`, "melhor")];
+      if (d.significativo_pior) return ["bad", item("bad", "✗", `+${k}`, "pior")];
+      return ["idle", item("idle", "–", `+${k}`, "sem diferença")];
+    });
+    const covs = ns.flatMap((k) => hs[k]?.cobertura ?? []);
+    const band = covs.length ? Math.min(...covs.map((c) => c.cobertura)) : null;
+    const util = ns.map((k) => {
+      const c = (hs[k]?.cobertura ?? []).find((x) => Math.abs(x.cobertura - band) < 1e-9);
+      if (!c?.n) return ["idle", item("idle", "–", `+${k}`, "sem sinais")];
+      const ok = c.taxa_acerto > c.breakeven;
+      return [ok ? "good" : "bad", item(ok ? "good" : "bad", ok ? "✓" : "✗", `+${k}`, `${pct(c.taxa_acerto)} x ${pct(c.breakeven)}`)];
+    });
+    const count = (list, cls) => list.filter(([c]) => c === cls).length;
+    const better = count(vsBase, "good"), worse = count(vsBase, "bad"), useful = count(util, "good"), all = ns.length;
+    const list = (xs, cls) => ns.filter((_, i) => xs[i][0] === cls).map((k) => `+${k}`).join(", ");
+    const [cls, icon, head] = count(vsBase, "noci") === all ? ["idle", "–", "Poucas semanas para comparar com a linha de base (o intervalo precisa de 2 ou mais)"]
+      : worse ? ["bad", "✗", `Pior que a linha de base em ${list(vsBase, "bad")}`]
+      : better === all && useful === all ? ["good", "✓", "Vence a linha de base e o acerto supera o breakeven nos horizontes"]
+        : better === all ? ["warn", "⚠", `Vence a linha de base, mas o acerto não cobre o spread${useful ? ` em ${all - useful} de ${all}` : ""}`]
+          : better ? ["warn", "⚠", `Melhor que a linha de base só em ${list(vsBase, "good")}`]
+            : ["warn", "⚠", "Sem vantagem significativa sobre a linha de base"];
+    el.className = `card verdict ${cls}`;
+    el.innerHTML = `<div class="v-head"><b><span class="ic">${icon}</span>${head}</b><span>${where} · ${int(n)} avaliações · ${weeks} semana${weeks === 1 ? "" : "s"}</span></div>
+      <div class="v-label">Contra a linha de base (log-loss)</div><div class="v-items">${vsBase.map((x) => x[1]).join("")}</div>
+      <div class="v-label">Acerto x breakeven${band === null ? "" : ` · ${pct(band, 0)} mais confiantes`}</div><div class="v-items">${util.map((x) => x[1]).join("")}</div>`;
   }
 
   function verdict(d, weeks) {
@@ -147,6 +192,8 @@
   }
 
   // ------------------------------------------------------------------ evolução (Lightweight Charts)
+  const weekLabel = (t) => (typeof t === "string" ? dt(t)
+    : typeof t === "object" ? `${pad(t.day)}/${pad(t.month)}/${t.year}` : dt(new Date(t * 1000).toISOString().slice(0, 10)));
   function ensureEvoChart() {
     if (state.evo) return;
     state.evo = LWC.createChart($("evo-chart"), {
@@ -168,16 +215,11 @@
         } });
     }
     state.evoSeries[1].createPriceLine({ price: 0, color: C.axis, lineWidth: 1, lineStyle: LWC.LineStyle.Solid, axisLabelVisible: false });
-    state.evo.subscribeCrosshairMove((param) => legendEvo(param.time ? param.seriesData : null));
-  }
-
-  function legendEvo(seriesData) {
-    const evo = src().evolucao;
-    $("evo-legend").innerHTML = horizons().map((n) => {
-      const pts = evo[n] ?? [];
-      const v = seriesData ? seriesData.get(state.evoSeries[n])?.value : pts[pts.length - 1]?.value;
-      return `<span><span class="line" style="background:${C.h[n]}"></span>${HLABEL[n]} <b>${v === undefined ? "—" : signed(v, 5)}</b></span>`;
-    }).join("");
+    window.NCP.crosshairTip(state.evo, $("evo-chart"), $("evo-tip"), (param) => {
+      const rows = horizons().map((n) => [n, param.seriesData.get(state.evoSeries[n])?.value]).filter(([, v]) => v !== undefined);
+      return rows.length ? `<div class="tip-head">Semana de ${weekLabel(param.time)}</div>` + rows.map(([n, v]) =>
+        `<div class="tip-row"><span class="tip-line" style="background:${C.h[n]}"></span><b>${signed(v, 5)}</b> ${HLABEL[n]}</div>`).join("") : null;
+    });
   }
 
   function renderEvolution() {
@@ -187,7 +229,6 @@
     $("evo-chart").hidden = !any;
     if (!any) {
       $("evo-empty").innerHTML = "<div>Sem semanas avaliadas ainda.</div>";
-      $("evo-legend").innerHTML = "";
       $("evo-table").innerHTML = "";
       return;
     }
@@ -199,7 +240,6 @@
       state.evoSeries[n].setData(pts.map((p) => ({ time: p.time, value: p.value })));
     }
     state.evo.timeScale().fitContent();
-    legendEvo(null);
     const weeks = [...new Set(horizons().flatMap((n) => (evo[n] ?? []).map((p) => p.time)))].sort();
     const val = (n, w) => (evo[n] ?? []).find((p) => p.time === w)?.value;
     $("evo-table").innerHTML = `<thead><tr><th>Semana (início)</th>${horizons().map((n) => `<th>${HLABEL[n]}</th>`).join("")}</tr></thead><tbody>` +
@@ -210,8 +250,6 @@
   function renderCalibration() {
     const hs = src().horizontes;
     const series = horizons().map((n) => ({ n, pts: hs[n]?.calibracao ?? [] })).filter((s) => s.pts.length);
-    $("cal-legend").innerHTML = series.length ? series.map((s) => `<span><span class="swatch" style="background:${C.h[s.n]}"></span>${HLABEL[s.n]}</span>`).join("")
-      + `<span><span class="line" style="background:${C.muted}"></span>calibração perfeita</span>` : "";
     if (!series.length) {
       $("cal-chart").innerHTML = `<div class="empty-state"><div>Sem previsões com resultado para montar a calibração.</div></div>`;
       $("cal-table").innerHTML = "";
@@ -220,7 +258,7 @@
     const vals = series.flatMap((s) => s.pts.flatMap((p) => [p.p_media, p.alta_observada]));
     let lo = Math.min(0.45, ...vals), hi = Math.max(0.55, ...vals);
     const padv = (hi - lo) * 0.06; lo = Math.max(0, lo - padv); hi = Math.min(1, hi + padv);
-    const W = 520, H = 340, m = { l: 48, r: 16, t: 12, b: 40 };
+    const W = 520, H = 340, m = { l: 48, r: 44, t: 12, b: 40 };
     const x = (v) => m.l + ((v - lo) / (hi - lo)) * (W - m.l - m.r);
     const y = (v) => H - m.b - ((v - lo) / (hi - lo)) * (H - m.t - m.b);
     const step = (hi - lo) > 0.3 ? 0.1 : 0.05;
@@ -233,10 +271,20 @@
     }
     svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${H - m.b}" y2="${H - m.b}" stroke="${C.axis}"/>`;
     svg += `<line x1="${x(lo)}" y1="${y(lo)}" x2="${x(hi)}" y2="${y(hi)}" stroke="${C.muted}" stroke-width="1" stroke-dasharray="4 4"/>`;
+    const ang = (Math.atan2(y(hi) - y(lo), x(hi) - x(lo)) * 180) / Math.PI, d0 = 0.12;   // nome da diagonal, perto do início
+    svg += `<text transform="translate(${x(lo + (hi - lo) * d0)} ${y(lo + (hi - lo) * d0) - 6}) rotate(${ang})" fill="${C.muted}" font-size="11">calibração perfeita</text>`;
     svg += `<text x="${(m.l + W - m.r) / 2}" y="${H - 6}" fill="${C.muted}" font-size="11" text-anchor="middle">probabilidade de alta prevista</text>`;
     svg += `<text transform="translate(12 ${(m.t + H - m.b) / 2}) rotate(-90)" fill="${C.muted}" font-size="11" text-anchor="middle">alta observada</text>`;
     for (const s of series) {
       svg += `<polyline fill="none" stroke="${C.h[s.n]}" stroke-width="2" stroke-linejoin="round" points="${s.pts.map((p) => `${x(p.p_media)},${y(p.alta_observada)}`).join(" ")}"/>`;
+    }
+    const ends = series.map((s) => { const p = s.pts.reduce((a, b) => (b.p_media > a.p_media ? b : a)); return { n: s.n, x: x(p.p_media), y: y(p.alta_observada), y0: y(p.alta_observada) }; })
+      .sort((a, b) => a.y - b.y);
+    for (let i = 1; i < ends.length; i++) ends[i].y = Math.max(ends[i].y, ends[i - 1].y + 14);   // rótulos afastados
+    const lx = W - m.r + 10;
+    for (const e of ends) {
+      svg += `<line x1="${e.x + 6}" y1="${e.y0}" x2="${lx - 3}" y2="${e.y}" stroke="${C.h[e.n]}" stroke-opacity="0.45" stroke-width="1"/>`;
+      svg += `<text x="${lx}" y="${e.y + 4}" fill="${C.text}" font-size="11" font-weight="600">+${e.n}</text>`;
     }
     for (const s of series) {
       for (const p of s.pts) {

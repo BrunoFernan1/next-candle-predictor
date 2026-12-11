@@ -1,5 +1,6 @@
 # Dependências diretas do projeto (Python 3.13, Windows).
-# O servidor MLflow roda no Docker (infra/); aqui fica só o cliente.
+# O MLflow (cliente e servidor) vem daqui: scripts\start_mlflow.bat sobe o servidor local, sem Docker
+# (backend SQLite e artefatos em infra/mlflow/, fora do git).
 
 # Dados (MT5 somente leitura) e armazenamento
 MetaTrader5==5.0.5735
