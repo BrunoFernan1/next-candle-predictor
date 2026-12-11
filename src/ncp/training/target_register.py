@@ -27,21 +27,20 @@ from ncp.config import add_instrument_argument, get_settings, set_instrument
 from ncp.features.build import groups_of
 from ncp.features.target import TargetSpec, target_column, target_spec
 from ncp.training.calibration import conformal_shifts
-from ncp.training.dataset import load_training_data, model_features, purge_candles
+from ncp.training.dataset import load_training_data, model_features, purge_candles, until_holdout_end
 from ncp.training.lab import experiment_groups
 from ncp.training.pyfunc_model import CandleShapeModel
 from ncp.training.retrain import parse_recipe
 from ncp.training.run_baselines import check_mlflow, fit_model, log_tables
 from ncp.training.splits import walk_forward_folds
-from ncp.training.target_holdout import holdout_window, monthly_predictions
+from ncp.training.target_holdout import monthly_predictions
 
 
 def build_candle_model(data: pd.DataFrame, target: TargetSpec, settings) -> tuple[CandleShapeModel, dict]:
     """(modelo, informações do treino e da calibração). `data`: load_training_data(target=...)."""
     if target.kind != "quantis":
         raise SystemExit("Registro de alvos: por enquanto só alvos com quantis (formato do candle).")
-    _, end = holdout_window(settings)
-    data = data[data["datetime"] < end].reset_index(drop=True)
+    data = until_holdout_end(data, settings)
     feats = model_features(data)
     recipe = target.recipe or settings["lab"]["recipe"]
     _, (model_name, scheme) = parse_recipe(recipe)

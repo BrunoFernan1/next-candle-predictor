@@ -8,7 +8,9 @@ Com o modelo do formato do candle (etapa 7a), a MESMA linha de features também 
 mínima e amplitude do próximo candle, com log e resolução próprios (ncp.live.candle_predictions); falha
 nele não impede a previsão de direção. Grupos opcionais de features desse modelo (ex.: barras, desde 2026-10-26)
 entram na mesma linha, calculados a partir das colunas do modelo; só os que usam apenas a bronze H1 do símbolo.
-Só prevê candles que fecharam há no máximo `max_prediction_delay_hours` (sem retroativas).
+Só prevê candles que fecharam há no máximo `max_prediction_delay_candles` candles (sem retroativas).
+Se o app ficou desligado por mais que `data.incremental_candles` candles, lê do MT5 tudo desde o último candle gravado
+(a bronze nunca fica com buraco; mesma regra do update_data).
 Todas as chamadas ao MT5 acontecem nesta thread (a lib não é thread-safe).
 """
 import threading
@@ -25,6 +27,7 @@ import sqlalchemy
 from ncp.config import current_instrument, get_settings, use_instrument
 from ncp.data import bronze, mt5_source
 from ncp.data.quality import timeframe_hours
+from ncp.data.update import needs_full_reload
 from ncp.features.build import asset_symbols, build_features, groups_of, needs_m30
 from ncp.features.target import target_spec
 from ncp.live import candle_predictions, predictions
@@ -109,8 +112,9 @@ class LiveFeed:
         groups = groups_of(candle_model.feature_columns) if candle_model is not None else []
         self.unsupported_groups = [g for g in groups if needs_m30([g]) or asset_symbols([g])]
         self.groups = [g for g in groups if g not in self.unsupported_groups]
-        self.friday_last_hour = candle_predictions.friday_last_hour(bronze.read_bronze(self.engine, self.bronze_table))
         self.candle_duration = pd.Timedelta(hours=timeframe_hours(self.timeframe))
+        self.friday_close = candle_predictions.friday_close(bronze.read_bronze(self.engine, self.bronze_table),
+                                                            self.candle_duration)
         self.instrument = current_instrument()
         self.state = LiveState()
 
@@ -141,14 +145,26 @@ class LiveFeed:
         if was != (self.state.mt5_ok, self.state.market_open):
             self.publish({"type": "status", "status": self.state.to_dict()})
 
-    def on_new_closed(self, closed_dt: pd.Timestamp, now: pd.Timestamp) -> None:
+    def fetch_closed(self) -> pd.DataFrame:
+        """Os últimos `incremental` candles fechados ou, se o candle mais antigo deles for mais novo que o último gravado
+        (app desligado por mais tempo que isso), todos desde o último gravado."""
         closed = mt5_source.fetch_closed_candles(self.symbol, self.timeframe, self.incremental)
+        stored_last = bronze.last_datetime(self.engine, self.bronze_table)
+        if closed.empty or not needs_full_reload(closed["datetime"].min(), stored_last):
+            return closed
+        missing = int((pd.Timestamp(closed["datetime"].max()) - stored_last) / self.candle_duration) + 1
+        print(f"{self.bronze_table}: buraco depois de {stored_last}; lendo {missing} candles do MT5.")
+        return mt5_source.fetch_closed_candles(self.symbol, self.timeframe,
+                                               min(missing, mt5_source.max_closed_candles()))
+
+    def on_new_closed(self, closed_dt: pd.Timestamp, now: pd.Timestamp) -> None:
+        closed = self.fetch_closed()
         bronze.upsert(self.engine, self.bronze_table, closed, self.symbol, self.timeframe)
         self.state.last_closed = closed_dt.strftime("%Y-%m-%d %H:%M:%S")
         self.publish({"type": "closed", "candles": [candle_dict(r) for _, r in closed.tail(3).iterrows()]})
 
         history = bronze.read_bronze(self.engine, self.bronze_table)
-        self.friday_last_hour = candle_predictions.friday_last_hour(history)
+        self.friday_close = candle_predictions.friday_close(history, self.candle_duration)
         if predictions.resolve(self.engine, self.pred_table, history, self.horizons):
             self.publish({"type": "predictions_updated"})
         if self.candle_model is not None and candle_predictions.resolve(self.engine, self.candle_table, history,
@@ -156,10 +172,10 @@ class LiveFeed:
             self.publish({"type": "candle_predictions_updated"})
 
         self.state.prediction_note = self.state.candle_note = None
-        delay_h = (now - (closed_dt + self.candle_duration)).total_seconds() / 3600
+        delay = (now - (closed_dt + self.candle_duration)) / self.candle_duration     # em candles
         if self.model is None and self.candle_model is None:
             self.state.prediction_note = "Modelo indisponível: sem previsão."
-        elif delay_h > self.live["max_prediction_delay_hours"]:
+        elif delay > self.live["max_prediction_delay_candles"]:
             self.state.prediction_note = (f"Último candle fechado ({closed_dt:%d/%m %H:%M}) é antigo: "
                                           "sem previsão nova (mercado fechado ou app iniciado depois).")
         else:
@@ -196,7 +212,7 @@ class LiveFeed:
                                              m.quantiles)
         self.state.latest_candle_prediction = candle_predictions.payload(
             closed_dt.strftime("%Y-%m-%d %H:%M:%S"), m.version, close, values, m.quantiles, self.state.server_now,
-            approved=m.approved_outputs, last_hour=self.friday_last_hour)
+            approved=m.approved_outputs, friday=self.friday_close)
         self.publish({"type": "candle_prediction", "prediction": self.state.latest_candle_prediction})
 
     def predict_direction(self, rows: pd.DataFrame, closed_dt: pd.Timestamp, close: float) -> None:

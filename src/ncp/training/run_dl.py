@@ -20,7 +20,7 @@ from tqdm import tqdm
 
 from ncp.config import PROJECT_ROOT, add_instrument_argument, get_settings, instrument_path, set_instrument
 from ncp.features.target import target_column
-from ncp.training.dataset import load_training_data, model_features, split_holdout
+from ncp.training.dataset import load_training_data, model_features, split_holdout, until_holdout_end
 from ncp.training.dl_model import DLConfig, SequenceModel, configured_grid, ensemble_proba
 from ncp.training.pyfunc_model import SequenceDirectionModel
 from ncp.training.run_baselines import (calibration_plot, check_mlflow, evaluate, fit_predict, log_tables,
@@ -204,7 +204,7 @@ def run_holdout(force: bool) -> None:
     if len(mlflow.search_runs([exp.experiment_id], filter_string="tags.stage = 'dl_holdout'")) and not force:
         raise SystemExit("O holdout da rede já foi avaliado; use --force-holdout só se tiver certeza.")
 
-    data = load_training_data()
+    data = until_holdout_end(load_training_data(), s)
     dev, hold = split_holdout(data)
     feats = model_features(dev)
     X, Y = arrays(data, feats, horizons)

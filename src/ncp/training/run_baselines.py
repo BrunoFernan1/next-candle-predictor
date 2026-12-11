@@ -24,7 +24,8 @@ from tqdm import tqdm
 
 from ncp.config import PROJECT_ROOT, add_instrument_argument, get_settings, instrument_path, set_instrument
 from ncp.features.target import output_label, target_column
-from ncp.training.dataset import future_close_column, load_training_data, model_features, split_holdout
+from ncp.training.dataset import (future_close_column, load_training_data, model_features, split_holdout,
+                                  until_holdout_end)
 from ncp.training.metrics import (block_bootstrap_diff, calibration_table, class_logloss, class_metrics,
                                   coverage_report, pinball, probability_metrics, quantile_metrics, row_logloss)
 from ncp.training.models import ALL_MODELS, NAIVE_MODELS, make_model
@@ -315,7 +316,7 @@ def run_holdout(force: bool) -> None:
         raise SystemExit("O holdout já foi avaliado (ver MLflow). Ele deve ser usado uma única vez; "
                          "use --force-holdout só se tiver certeza.")
 
-    data = load_training_data()
+    data = until_holdout_end(load_training_data(), settings)
     dev, hold = split_holdout(data)
     feats = model_features(dev)
     horizons = settings["target"]["horizons"]
@@ -349,7 +350,7 @@ def run_holdout(force: bool) -> None:
         approved = bool(sig.groupby("horizonte")["significativo"].all().all()) if len(sig) else False
         mlflow.set_tag("vence_todas_linhas_de_base", str(approved))
 
-        # Modelo de produção: mesma configuração, retreinada com TODOS os dados (dev + holdout)
+        # Modelo de produção: mesma configuração, retreinada com todos os dados até holdout_end (dev + holdout)
         model_name, scheme_name = sel["winner"].split("__")
         scheme = scheme_from_name(scheme_name)
         last = data["datetime"].max()

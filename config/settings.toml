@@ -23,9 +23,16 @@ mlflow.experiment_name = "btcusd_m5_baselines"
 mlflow.registered_model_name = "btcusd_m5_direction"
 lab.experiment_name = "btcusd_m5_laboratorio"
 retrain.experiment_name = "btcusd_m5_retreino"
+retrain.baseline_rivals = ["taxa_constante__window_48m", "persistencia__half_life_6m"]   # M4: as ingênuas do walk-forward
+                                                                                         # e do holdout da direção do BTC
+performance.baseline = "persistencia__half_life_6m"        # M4: melhor ingênua no holdout da direção do BTC (0,69294)
+performance.candle_baseline = "amplitude_media__sem_peso"  # M4: a linha de base mais forte no holdout do BTC (0,02602)
 dl.experiment_name = "btcusd_m5_dl"
-live.direction_model = false     # direção mantida pelo usuário (2026-10-27): liga na M4, depois do holdout
-live.candle_model = ""           # formato do candle: só depois do holdout e do registro (M4)
+live.direction_model = true      # M4 (2026-12-10): btcusd_m5_direction champion (v1; v2 após o 1º retreino; mantida pelo usuário, sem utilidade)
+live.candle_model = "btcusd_m5_candle"   # M4 (2026-12-10): champion v1, v2 após o 1º retreino (candle_n123 + os 5 grupos do próprio ativo)
+live.features_lookback = 900     # M4 (2026-12-10): com 600, 30 de 41 candles fora da amostra com `day_` diferente do treino
+                                 # (falta o dia anterior); com 900, diferença zero em 41 sorteados e nos 155 piores casos
+                                 # (1º candle de cada dia + maiores contagens/idades em relação ao histórico lido)
 
 [instruments.btcusd_m5.targets.candle_n123]   # M2 (aprovado em 2026-10-26): os mesmos parâmetros do Ger40
 family = "formato_candle"
@@ -194,7 +201,8 @@ features_lookback = 500        # candles passados usados nas features ao vivo (6
                                # diferente do treino; com 120 ou mais, nenhum; maior sequência desde 2019 = 81 barras)
 chart_candles = 500            # candles carregados no gráfico ao abrir (~5 semanas de H1)
 stale_tick_seconds = 120       # sem tick novo por esse tempo -> "sem negociação"
-max_prediction_delay_hours = 1 # candle fechado detectado depois disso não recebe previsão (sem retroativas)
+max_prediction_delay_candles = 1  # candle fechado detectado mais que isso (em candles) depois de fechar não recebe
+                                  # previsão (sem retroativas; em horas até 2026-12-10, mesmo valor para o H1)
 model_cache_dir = "data/live_model"
 candle_model = "ger40_h1_candle"   # formato do candle no app: champion deste modelo registrado (o alvo vem do modelo)
 

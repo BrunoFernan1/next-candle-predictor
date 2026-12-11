@@ -200,7 +200,7 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
         with use_instrument(desk.name):
             df = candle_predictions.read_predictions(engine, feed.candle_table, limit)
             return {"predictions": candle_predictions.rows_payload(df, m.outputs, m.quantiles, m.approved_outputs,
-                                                                   feed.friday_last_hour)}
+                                                                   feed.friday_close)}
 
     @app.get("/api/structure")
     def get_structure(instrumento: str | None = None, limit: int | None = None):

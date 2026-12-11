@@ -173,7 +173,7 @@ def test_btcusd_m5_is_configured_without_touching_the_default():
     assert "btcusd_m5" in instruments()
     s = instrument_settings("btcusd_m5")
     assert (s["market"]["symbol"], s["market"]["timeframe"], s["market"]["point"]) == ("BTCUSD", "M5", 0.01)
-    assert s["live"]["candle_model"] == "" and s["live"]["direction_model"] is False
+    assert s["live"]["candle_model"] == "btcusd_m5_candle" and s["live"]["direction_model"] is True
     assert list(s["targets"]) == ["candle_n123"] and s["targets"]["candle_n123"]["registered_model_name"] == "btcusd_m5_candle"
     assert s["target"]["horizon_rule"] == "consecutivos" and s["market"]["train_start"] == "2020-01-01"
     assert s["validation"]["holdout_start"] == instrument_settings("ger40_h1")["validation"]["holdout_start"]

@@ -61,6 +61,19 @@ def split_holdout(data: pd.DataFrame, purge: int | None = None) -> tuple[pd.Data
     return dev.reset_index(drop=True), data[is_holdout].reset_index(drop=True)
 
 
+def holdout_window(settings) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """[início, fim) do holdout: holdout_end é o último dia incluído."""
+    v = settings["validation"]
+    return pd.Timestamp(v["holdout_start"]), pd.Timestamp(v["holdout_end"]) + pd.Timedelta(days=1)
+
+
+def until_holdout_end(data: pd.DataFrame, settings) -> pd.DataFrame:
+    """Só os candles até validation.holdout_end (inclusive): os seguintes são da avaliação ao vivo. Usado pelos
+    holdouts e pelos registros (desde 2026-12-10 também no holdout da direção e da rede; antes, iam até o fim da
+    bronze)."""
+    return data[data["datetime"] < holdout_window(settings)[1]].reset_index(drop=True)
+
+
 def model_features(data: pd.DataFrame) -> list[str]:
     extra = {"close", "spread", "cost_points"}
     return [c for c in feature_columns(data) if c not in extra and not c.startswith("future_close_")]

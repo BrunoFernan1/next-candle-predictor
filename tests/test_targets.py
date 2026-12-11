@@ -11,7 +11,8 @@ from ncp.features.target import (AUX_LAST, AUX_MEAN, END_OF_DAY, TargetSpec, amp
                                  default_target, future_close, horizon_rule, output_label, seasonal_amplitude,
                                  spec_from_config, target_column, target_spec)
 from ncp.training import lab
-from ncp.training.dataset import load_training_data, model_features, purge_candles, split_holdout
+from ncp.training.dataset import (load_training_data, model_features, purge_candles, split_holdout,
+                                  until_holdout_end)
 from ncp.training.metrics import class_logloss, class_metrics, pinball, quantile_metrics
 from ncp.training.models import (ClassPersistence, ClassRates, ConstantQuantiles, ScaledQuantiles, make_model,
                                  weighted_quantile)
@@ -215,6 +216,16 @@ def test_purge_follows_the_longest_horizon(h1):
     assert len(dev3) - len(dev12) == 12 - get_settings()["validation"]["purge_candles"] and hold.equals(hold12)
     fold = walk_forward_folds(data["datetime"], "2026-10", 12)[-1]
     assert fold.test_idx[0] - fold.train_idx[-1] - 1 == 12
+
+
+def test_holdout_data_stops_at_holdout_end():
+    """Holdouts e registros usam os candles até holdout_end (inclusive); os seguintes são da avaliação ao vivo."""
+    s = get_settings()
+    end = pd.Timestamp(s["validation"]["holdout_end"])
+    data = pd.DataFrame({"datetime": pd.date_range(end - pd.Timedelta(days=2), end + pd.Timedelta(days=2), freq="h")})
+    kept = until_holdout_end(data, s)
+    assert kept["datetime"].max() == end + pd.Timedelta(hours=23)
+    assert kept.equals(data[data["datetime"].dt.normalize() <= end].reset_index(drop=True))
 
 
 def test_seasonal_reference_uses_same_hour_of_previous_days(h1):

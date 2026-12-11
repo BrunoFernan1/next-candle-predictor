@@ -122,6 +122,27 @@ def test_feed_skips_stale_candle_on_weekend(engine, market, monkeypatch):
     assert predictions.read_predictions(engine, feed.pred_table).empty
 
 
+def test_feed_fills_the_hole_left_while_the_app_was_off(engine, market, monkeypatch):
+    """App desligado por mais candles que `incremental`: lê do MT5 tudo desde o último gravado (sem buraco)."""
+    bronze.ensure_table(engine, "bronze_ger40_h1")
+    stored = market[market["datetime"] <= pd.Timestamp("2026-09-14 10:00")]
+    bronze.upsert(engine, "bronze_ger40_h1", stored, "Ger40", "H1")
+    upto, now = pd.Timestamp("2026-09-23 15:00"), pd.Timestamp("2026-09-23 15:00:20")
+    feed, _ = make_feed(engine, market, monkeypatch, now, upto)
+    feed.incremental = 5
+    asked = []
+    visible = market[market["datetime"] < upto].reset_index(drop=True)
+    monkeypatch.setattr(mt5_source, "fetch_closed_candles", lambda s, tf, n: asked.append(n) or visible.tail(n))
+    monkeypatch.setattr(mt5_source, "max_closed_candles", lambda: 99_999)
+    feed.poll()
+    assert asked[0] == 5 and asked[1] >= len(visible[visible["datetime"] >= pd.Timestamp("2026-09-14 10:00")])
+    got = bronze.read_bronze(engine, "bronze_ger40_h1")
+    pd.testing.assert_series_equal(pd.to_datetime(got["datetime"]).reset_index(drop=True), visible["datetime"],
+                                   check_names=False)
+    feed.poll()                                          # mesmo candle: nada novo
+    assert len(asked) == 2
+
+
 # ------------------------------------------------------------------ API
 def test_api_endpoints(engine, market):
     bronze.ensure_table(engine, "bronze_ger40_h1")
