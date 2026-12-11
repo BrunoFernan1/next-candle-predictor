@@ -1,8 +1,15 @@
+import copy
+import sys
+
+import mlflow
 import pandas as pd
 import pytest
 
+from ncp.config import get_settings
+from ncp.features.target import target_spec
 from ncp.training import lab
 from ncp.training.dataset import load_training_data
+from ncp.training.run_baselines import evaluate
 from ncp.training.splits import walk_forward_folds
 from tests.test_feature_groups import synthetic_m30, to_h1
 
@@ -58,3 +65,36 @@ def test_run_recipe_with_empty_values_and_cache(data, folds, tmp_path, monkeypat
     assert imp_naive["importancia"].isna().all() and len(naive) == len(preds)
     with pytest.raises(SystemExit):
         lab.run_recipe("rede__gru_L3_h8", data, folds, feats, HORIZONS)
+
+
+def test_main_logs_every_experiment_after_freeing_its_predictions(data, folds, tmp_path, monkeypatch):
+    """O laboratório libera as previsões de cada experimento depois de registrá-lo: cada run tem as métricas das
+    previsões do cache e todas recebem o critério da média (Holm entre os experimentos da execução)."""
+    settings = copy.deepcopy(get_settings())
+    settings["validation"]["walk_forward_start"] = "2026-10"          # os mesmos folds da fixture
+    monkeypatch.setattr(lab, "get_settings", lambda: settings)
+    monkeypatch.setattr(lab, "load_training_data", lambda groups, target: data)
+    monkeypatch.setattr(lab, "split_holdout", lambda df, purge: (df, df.iloc[:0]))
+    monkeypatch.setattr(lab, "cache_dir", lambda: tmp_path)
+    monkeypatch.setattr(lab, "check_mlflow", lambda experiment: None)
+    experiments = ["medias", "diario", "medias+diario"]
+    monkeypatch.setattr(sys, "argv", ["lab", "--folds", "2", "--experimentos", *experiments])
+    uri = f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}"
+    previous = mlflow.get_tracking_uri()
+    mlflow.set_tracking_uri(uri)
+    exp_id = mlflow.create_experiment("lab_teste", (tmp_path / "artifacts").as_uri())
+    mlflow.set_experiment(experiment_id=exp_id)
+    try:
+        lab.main()
+    finally:
+        mlflow.set_tracking_uri(previous)
+
+    runs = {r.data.tags["grupos"]: r for r in mlflow.MlflowClient(tracking_uri=uri).search_runs([exp_id])}
+    assert sorted(runs) == sorted(experiments)
+    target, cached = target_spec("direcao"), sorted(tmp_path.glob("*.pkl"))
+    for name, run in runs.items():
+        feats = lab.experiment_features(data, lab.experiment_groups(name))
+        preds, _ = lab.run_recipe(settings["lab"]["recipe"], data, folds, feats, target.outputs, target)
+        assert run.data.metrics["logloss_media"] == pytest.approx(evaluate(preds, settings, target)[0]["logloss_media"])
+        assert run.data.tags["vence_controle_media"] in {"True", "False"}
+    assert sorted(tmp_path.glob("*.pkl")) == cached                    # as previsões acima vieram do cache

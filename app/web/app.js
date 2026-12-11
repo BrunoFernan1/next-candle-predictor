@@ -21,7 +21,9 @@
   const fmtTs = (ts, withYear = false) => { const d = new Date(ts * 1000); return `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)}${withYear ? "/" + d.getUTCFullYear() : ""} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
   const fmtStr = (s, withYear) => fmtTs(toTs(s), withYear);
 
-  const HORIZON_LABEL = { 1: ["Próximo candle", "+1h"], 2: ["Em 2 candles", "+2h"], 3: ["Em 3 candles", "+3h"] };
+  const HORIZON_NAME = { 1: "Próximo candle", 2: "Em 2 candles", 3: "Em 3 candles" };
+  const fmtMinutes = (m) => (m % 60 === 0 ? `${m / 60}h` : m > 60 ? `${Math.floor(m / 60)}h${pad(m % 60)}` : `${m}min`);
+  const horizonLabel = (n) => [HORIZON_NAME[n] || `Em ${n} candles`, `+${fmtMinutes(n * (state.meta?.timeframe_minutes ?? 60))}`];
   const STATUS = {
     acerto: { glyph: "✓", cls: "good", color: () => C.good, label: "acerto" },
     erro: { glyph: "✗", cls: "bad", color: () => C.critical, label: "erro" },
@@ -357,7 +359,7 @@
     if (current) {
       $("pred-sub").textContent = `candle das ${fmtStr(lp.candle_datetime)} · v${lp.model_version}`;
       body.innerHTML = lp.horizons.map((h) => {
-        const up = h.prob_up > 0.5, [label, sub] = HORIZON_LABEL[h.n] || [`+${h.n}`, ""];
+        const up = h.prob_up > 0.5, [label, sub] = horizonLabel(h.n);
         const w = Math.min(Math.abs(h.prob_up - 0.5) / 0.15, 1) * 50;
         return `<div class="horizon">
           <div class="h-label">${label}<small>${sub}</small></div>
@@ -435,11 +437,14 @@
   }, 1000);
 
   // ------------------------------------------------------------------ dados e WebSocket
-  const getJSON = (url) => fetch(url).then((r) => { if (!r.ok) throw new Error(`${url}: ${r.status}`); return r.json(); });
+  // Instrumento (ativo + tempo gráfico) vem da URL (?instrumento=); sem ele, o servidor usa o padrão.
+  const INST = new URLSearchParams(location.search).get("instrumento");
+  const api = (p) => (INST ? `${p}${p.includes("?") ? "&" : "?"}instrumento=${encodeURIComponent(INST)}` : p);
+  const getJSON = (url) => fetch(api(url)).then((r) => { if (!r.ok) throw new Error(`${url}: ${r.status}`); return r.json(); });
   const loadPredictions = () => getJSON("/api/predictions").then((d) => setPredictions(d.predictions));
 
   function connect(delay = 1000) {
-    const ws = new WebSocket(`ws://${location.host}/ws`);
+    const ws = new WebSocket(`ws://${location.host}${api("/ws")}`);
     ws.onopen = () => { chip("chip-app", "ok", "conectado"); delay = 1000; };
     ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
@@ -456,10 +461,34 @@
     };
   }
 
+  function setupInstrument(meta) {
+    const label = `${meta.symbol} ${meta.timeframe}`;
+    $("symbol").textContent = meta.symbol;
+    $("timeframe").textContent = meta.timeframe;
+    document.title = `Next Candle · ${label}`;
+    $("chart").setAttribute("aria-label", `Gráfico de candles do ${label}`);
+    const ema = document.querySelector('.tg[data-k="ema"]');
+    if (ema) ema.title = `EMA20 do ${meta.timeframe} (referência das barras de gap)`;
+    const list = meta.instrumentos ?? [];
+    try {   // volta ao último instrumento escolhido quando a URL não diz qual
+      const saved = localStorage.getItem("ncp.instrumento");
+      if (!INST && saved && saved !== meta.instrumento && list.some((i) => i.nome === saved)) {
+        location.replace(`?instrumento=${encodeURIComponent(saved)}`);
+        return false;
+      }
+      localStorage.setItem("ncp.instrumento", meta.instrumento);
+    } catch { /* sem storage */ }
+    if (list.length < 2) return;
+    const sel = $("instrument");
+    sel.innerHTML = list.map((i) => `<option value="${i.nome}"${i.nome === meta.instrumento ? " selected" : ""}>${i.symbol} ${i.timeframe}</option>`).join("");
+    sel.hidden = false;
+    $("instrument-fixed").hidden = true;
+    sel.onchange = () => { location.search = `?instrumento=${encodeURIComponent(sel.value)}`; };
+  }
+
   async function init() {
     state.meta = await getJSON("/api/meta");
-    $("symbol").textContent = state.meta.symbol;
-    $("timeframe").textContent = state.meta.timeframe;
+    if (setupInstrument(state.meta) === false) return;   // indo para o instrumento salvo
     const [c, st] = await Promise.all([getJSON("/api/candles"), getJSON("/api/status")]);
     setAllBars(c.candles);
     chart.timeScale().setVisibleLogicalRange({ from: c.candles.length - 120, to: c.candles.length + 4 });

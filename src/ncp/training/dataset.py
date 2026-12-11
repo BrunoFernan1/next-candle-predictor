@@ -17,7 +17,7 @@ def load_training_data(bronze_df: pd.DataFrame | None = None, groups=(),
                        target: TargetSpec | None = None) -> pd.DataFrame:
     """Linhas completas a partir de market.train_start, com close, custo e close futuro por horizonte.
 
-    O close futuro só existe onde o target existe (mesma regra da semana) e só nos alvos de direção.
+    O close futuro só existe onde o target existe (mesma regra de validade do horizonte) e só nos alvos de direção.
     `groups`: grupos opcionais de features (ver ncp.features.build); a bronze M30 e as H1 dos outros
     ativos são lidas do banco quando necessárias. `target`: alvo (padrão: o do champion).
     """
@@ -59,6 +59,19 @@ def split_holdout(data: pd.DataFrame, purge: int | None = None) -> tuple[pd.Data
     dev = data[~is_holdout]
     dev = dev.iloc[: max(0, len(dev) - purge)]
     return dev.reset_index(drop=True), data[is_holdout].reset_index(drop=True)
+
+
+def holdout_window(settings) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """[início, fim) do holdout: holdout_end é o último dia incluído."""
+    v = settings["validation"]
+    return pd.Timestamp(v["holdout_start"]), pd.Timestamp(v["holdout_end"]) + pd.Timedelta(days=1)
+
+
+def until_holdout_end(data: pd.DataFrame, settings) -> pd.DataFrame:
+    """Só os candles até validation.holdout_end (inclusive): os seguintes são da avaliação ao vivo. Usado pelos
+    holdouts e pelos registros (desde 2026-12-10 também no holdout da direção e da rede; antes, iam até o fim da
+    bronze)."""
+    return data[data["datetime"] < holdout_window(settings)[1]].reset_index(drop=True)
 
 
 def model_features(data: pd.DataFrame) -> list[str]:

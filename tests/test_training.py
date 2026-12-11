@@ -1,12 +1,20 @@
+import copy
+import json
+
+import mlflow
 import numpy as np
 import pandas as pd
 import pytest
 
+from ncp.config import get_settings
+from ncp.training import run_baselines
+from ncp.training.dataset import load_training_data
 from ncp.training.metrics import block_bootstrap_diff, coverage_report, probability_metrics
 from ncp.training.models import ConstantRate, Persistence
 from ncp.training.pyfunc_model import DirectionModel
 from ncp.training.splits import walk_forward_folds
-from ncp.training.weights import WeightScheme
+from ncp.training.weights import WeightScheme, configured_schemes
+from tests.test_features import synthetic_bronze
 
 
 def hourly_sessions(start="2026-01-05", days=70) -> pd.Series:
@@ -106,3 +114,33 @@ def test_direction_model_outputs_one_column_per_horizon():
     out = DirectionModel(models, ["bullish"], {}).predict(None, X)
     assert list(out.columns) == ["prob_up_1", "prob_up_2", "prob_up_3"]
     assert len(out) == 3
+
+
+def test_walk_forward_selects_from_the_cached_predictions(tmp_path, monkeypatch):
+    """O walk-forward guarda só as métricas de cada combinação e relê do cache o vencedor e os ingênuos."""
+    settings = copy.deepcopy(get_settings())
+    settings["validation"]["walk_forward_start"] = "2026-10"          # 13 semanas: folds out, nov e dez
+    data = load_training_data(synthetic_bronze(weeks=13))
+    monkeypatch.setattr(run_baselines, "get_settings", lambda: settings)
+    monkeypatch.setattr(run_baselines, "load_training_data", lambda: data)
+    monkeypatch.setattr(run_baselines, "split_holdout", lambda df: (df, df.iloc[:0]))
+    monkeypatch.setattr(run_baselines, "cache_dir", lambda: tmp_path)
+    monkeypatch.setattr(run_baselines, "selection_file", lambda: tmp_path / "selection.json")
+    monkeypatch.setattr(run_baselines, "ALL_MODELS", run_baselines.NAIVE_MODELS)
+    monkeypatch.setattr(run_baselines, "check_mlflow", lambda: None)
+    previous = mlflow.get_tracking_uri()
+    mlflow.set_tracking_uri(f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}")
+    mlflow.set_experiment(experiment_id=mlflow.create_experiment("wf_teste", (tmp_path / "artifacts").as_uri()))
+    try:
+        run_baselines.run_walk_forward()
+    finally:
+        mlflow.set_tracking_uri(previous)
+
+    loss = {p.stem: run_baselines.evaluate(pd.read_pickle(p), settings)[0]["logloss_media"]
+            for p in tmp_path.glob("*.pkl")}
+    sel = json.loads((tmp_path / "selection.json").read_text(encoding="utf-8"))
+    assert len(loss) == len(run_baselines.NAIVE_MODELS) * len(configured_schemes())
+    assert sel["winner"] == min(loss, key=loss.get)
+    winner = pd.read_pickle(tmp_path / f"{sel['winner']}.pkl")
+    conf = np.abs(winner.loc[winner["horizon"] == 1, "p"].to_numpy() - 0.5)
+    assert sel["coverage_thresholds"]["1"]["0.1"] == pytest.approx(np.quantile(conf, 0.9))

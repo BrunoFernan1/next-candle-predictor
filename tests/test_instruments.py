@@ -1,0 +1,185 @@
+"""Vários instrumentos (ativo + tempo gráfico): configuração por instrumento, app com seletor e laço do MT5."""
+import copy
+
+import pandas as pd
+import pytest
+import sqlalchemy
+from fastapi.testclient import TestClient
+
+from ncp import config
+from ncp.config import (INSTRUMENT_ENV, current_instrument, get_settings, instrument_path, instrument_settings,
+                        instruments, set_instrument, use_instrument)
+from ncp.data import bronze, mt5_source
+from ncp.live import feed as feed_module
+from ncp.live.feed import FeedLoop, LiveFeed
+from ncp.live.server import create_app
+from ncp.training import lab
+from tests.test_features import synthetic_bronze
+from tests.test_live import fake_model
+
+OTHER = "teste_m5"
+
+
+def other_instrument() -> dict:
+    return {"market": {"symbol": "BTCUSD", "timeframe": "M5", "point": 0.01, "train_start": "2025-10-20"},
+            "mlflow": {"experiment_name": "teste_m5_baselines", "registered_model_name": "teste_m5_direction"},
+            "lab": {"experiment_name": "teste_m5_laboratorio"}, "retrain": {"experiment_name": "teste_m5_retreino"},
+            "dl": {"experiment_name": "teste_m5_dl"}, "live": {"candle_model": "teste_m5_candle", "direction_model": False},
+            "targets": {"candle_teste": {"family": "formato_candle", "horizons": [1]}}}
+
+
+def with_instrument(monkeypatch, override: dict | None) -> None:
+    """Só o instrumento padrão e, se `override`, o instrumento de teste (independe dos instrumentos reais)."""
+    raw = copy.deepcopy(config._file_settings())
+    raw["instruments"] = {"default": raw["instruments"]["default"]} | ({OTHER: override} if override else {})
+    monkeypatch.setattr(config, "_file_settings", lambda: raw)
+    config.instrument_settings.cache_clear()
+
+
+@pytest.fixture
+def two(monkeypatch):
+    monkeypatch.delenv(INSTRUMENT_ENV, raising=False)
+    with_instrument(monkeypatch, other_instrument())
+    yield
+    monkeypatch.undo()
+    config.instrument_settings.cache_clear()
+
+
+# ------------------------------------------------------------------ configuração
+def test_overrides_merge_over_the_default_and_targets_are_the_instruments(two):
+    assert instruments() == ["ger40_h1", OTHER] and current_instrument() == "ger40_h1"
+    base = get_settings()
+    assert base["market"]["symbol"] == "Ger40" and "candle_n123" in base["targets"]
+    with use_instrument(OTHER):
+        s = get_settings()
+        assert s["market"] == base["market"] | other_instrument()["market"]          # o que não mudou é herdado
+        assert s["market"]["server_timezone"] == base["market"]["server_timezone"]
+        assert list(s["targets"]) == ["candle_teste"]                                 # alvos do Ger40 não valem aqui
+        assert s["features"] == base["features"] and s["live"]["port"] == base["live"]["port"]
+        assert s["live"]["candle_model"] == "teste_m5_candle" and s["live"]["poll_seconds"] == base["live"]["poll_seconds"]
+    assert get_settings() is base                                                    # o bloco não vaza
+
+
+def test_environment_variable_and_context(two, monkeypatch):
+    monkeypatch.setenv(INSTRUMENT_ENV, OTHER)
+    assert current_instrument() == OTHER and get_settings()["market"]["timeframe"] == "M5"
+    with use_instrument("ger40_h1"):
+        assert get_settings()["market"]["timeframe"] == "H1"
+    monkeypatch.delenv(INSTRUMENT_ENV)
+    assert set_instrument(OTHER) == OTHER and current_instrument() == OTHER
+    monkeypatch.delenv(INSTRUMENT_ENV)
+    with pytest.raises(ValueError, match="desconhecido"):
+        set_instrument("nao_existe")
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda o: o["mlflow"].pop("registered_model_name"), "mlflow.registered_model_name próprio"),
+    (lambda o: o["lab"].pop("experiment_name"), "lab.experiment_name próprio"),
+    (lambda o: o.update(storage={"sqlite_path": "outro.db"}), "storage"),
+    (lambda o: o["live"].update(port=9000), "live.port"),
+])
+def test_an_instrument_cannot_reuse_names_or_change_shared_settings(two, monkeypatch, change, message):
+    override = other_instrument()
+    change(override)
+    with_instrument(monkeypatch, override)
+    with pytest.raises(ValueError, match=message):
+        instrument_settings(OTHER)
+
+
+def test_data_folders_of_the_default_stay_where_they_are(two):
+    assert lab.cache_dir() == lab.CACHE_DIR
+    with use_instrument(OTHER):
+        assert lab.cache_dir() == config.PROJECT_ROOT / "data" / "instrumentos" / OTHER / "lab_cache"
+        assert instrument_path(config.PROJECT_ROOT / "data" / "live_model").parts[-3:] == ("instrumentos", OTHER, "live_model")
+
+
+# ------------------------------------------------------------------ app com dois instrumentos
+@pytest.fixture
+def engine(tmp_path):
+    eng = sqlalchemy.create_engine(f"sqlite:///{(tmp_path / 'multi.db').as_posix()}")
+    ger = synthetic_bronze(weeks=2)
+    btc = synthetic_bronze(weeks=2, seed=1).assign(close=lambda d: d["close"] * 3)
+    for table, df, sym, tf in [("bronze_ger40_h1", ger, "Ger40", "H1"), ("bronze_btcusd_m5", btc, "BTCUSD", "M5")]:
+        bronze.ensure_table(eng, table)
+        bronze.upsert(eng, table, df, sym, tf)
+    return eng
+
+
+def test_app_serves_each_instrument(two, engine):
+    with TestClient(create_app(start_feed=False, model=fake_model(), engine=engine)) as client:
+        meta = client.get("/api/meta").json()
+        assert (meta["symbol"], meta["timeframe"], meta["instrumento"]) == ("Ger40", "H1", "ger40_h1")
+        assert [i["nome"] for i in meta["instrumentos"]] == ["ger40_h1", OTHER] and meta["timeframe_minutes"] == 60
+        other = client.get(f"/api/meta?instrumento={OTHER}").json()
+        assert (other["symbol"], other["timeframe"], other["timeframe_minutes"]) == ("BTCUSD", "M5", 5)
+        last = pd.read_sql("SELECT close FROM bronze_btcusd_m5 ORDER BY datetime DESC LIMIT 1", engine)["close"].iloc[0]
+        assert client.get(f"/api/candles?instrumento={OTHER}").json()["candles"][-1]["close"] == pytest.approx(last)
+        assert client.get("/api/candles").json()["candles"][-1]["close"] != pytest.approx(last)
+        assert client.get("/api/status").json()["model"]["ok"] is True
+        assert client.get(f"/api/status?instrumento={OTHER}").json()["model"] == {
+            "ok": False, "error": "Este ativo não tem modelo de direção."}
+        assert client.get(f"/api/candle_predictions?instrumento={OTHER}").json()["predictions"] == []
+        assert client.get("/api/meta?instrumento=nao_existe").status_code == 404
+        with client.websocket_connect(f"/ws?instrumento={OTHER}") as ws:
+            assert ws.receive_json()["instrumento"] == OTHER
+
+
+def test_single_instrument_app_has_no_selector_data(engine, monkeypatch):
+    with_instrument(monkeypatch, None)
+    with TestClient(create_app(start_feed=False, model=fake_model(), engine=engine)) as client:
+        assert [i["nome"] for i in client.get("/api/meta").json()["instrumentos"]] == ["ger40_h1"]
+
+
+# ------------------------------------------------------------------ laço do MT5
+def test_feed_loop_polls_every_instrument_with_its_settings(two, engine, monkeypatch):
+    data = {s: pd.read_sql(f"SELECT * FROM bronze_{s.lower()}_{tf.lower()} ORDER BY datetime", engine,
+                           parse_dates=["datetime"]) for s, tf in [("Ger40", "H1"), ("BTCUSD", "M5")]}
+    upto, now = pd.Timestamp("2026-09-10 15:00"), pd.Timestamp("2026-09-10 15:00:20")
+
+    def recent(symbol, tf, n):
+        if symbol == "BTCUSD" and broken["btc"]:
+            raise RuntimeError("símbolo indisponível")
+        d = data[symbol]
+        return d[d["datetime"] <= upto].tail(n).reset_index(drop=True)
+
+    broken = {"btc": False}
+    monkeypatch.setattr(mt5_source, "fetch_recent_candles", recent)
+    monkeypatch.setattr(mt5_source, "fetch_closed_candles", lambda s, tf, n: recent(s, tf, n + 1).iloc[:-1])
+    monkeypatch.setattr(mt5_source, "last_tick_time", lambda s: now - pd.Timedelta(seconds=3))
+    monkeypatch.setattr(feed_module.mt5, "initialize", lambda: True)
+    monkeypatch.setattr(feed_module.mt5, "shutdown", lambda: None)
+    feeds = {}
+    for name in instruments():
+        with use_instrument(name):
+            feeds[name] = LiveFeed(fake_model() if name == "ger40_h1" else None, lambda m: None, engine=engine,
+                                   now_fn=lambda: now)
+    assert feeds[OTHER].timeframe == "M5" and feeds[OTHER].candle_duration == pd.Timedelta(minutes=5)
+    loop = FeedLoop(list(feeds.values()))
+    loop.cycle()
+    for name, sym in [("ger40_h1", "Ger40"), (OTHER, "BTCUSD")]:
+        assert feeds[name].state.mt5_ok and feeds[name].state.forming["close"] == pytest.approx(
+            data[sym].loc[data[sym]["datetime"] == upto, "close"].iloc[0])
+    broken["btc"] = True
+    loop.cycle()                                              # erro num instrumento não impede o outro
+    assert feeds["ger40_h1"].state.mt5_ok and not feeds[OTHER].state.mt5_ok
+    assert "indisponível" in feeds[OTHER].state.mt5_error and not loop._initialized
+
+
+# ------------------------------------------------------------------ BTCUSD M5 (configuração real)
+def test_btcusd_m5_is_configured_without_touching_the_default():
+    from ncp.data import update
+
+    config.instrument_settings.cache_clear()
+    assert "btcusd_m5" in instruments()
+    s = instrument_settings("btcusd_m5")
+    assert (s["market"]["symbol"], s["market"]["timeframe"], s["market"]["point"]) == ("BTCUSD", "M5", 0.01)
+    assert s["live"]["candle_model"] == "btcusd_m5_candle" and s["live"]["direction_model"] is True
+    assert list(s["targets"]) == ["candle_n123"] and s["targets"]["candle_n123"]["registered_model_name"] == "btcusd_m5_candle"
+    assert s["target"]["horizon_rule"] == "consecutivos" and s["market"]["train_start"] == "2020-01-01"
+    assert s["validation"]["holdout_start"] == instrument_settings("ger40_h1")["validation"]["holdout_start"]
+    assert instrument_settings("ger40_h1")["target"]["horizon_rule"] == "mesma_semana"
+    with use_instrument("btcusd_m5"):
+        assert update.targets() == [("BTCUSD", "M5")]                  # sem M30 e sem os outros ativos
+    ger = update.targets()
+    assert ger[:2] == [("Ger40", "H1"), ("Ger40", "M30")] and len(ger) == 2 + len(update.extra_symbols())
+    assert "direction_model" not in instrument_settings("ger40_h1")["live"]

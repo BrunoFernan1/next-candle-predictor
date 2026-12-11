@@ -5,10 +5,11 @@ fechamento do candle de referência (colunas <saída>_q<q>, com "." do quantil t
 maxima_1_q0_9). Quando o candle t+n fecha, real_<saída> recebe o valor real, calculado pelo MESMO código do
 alvo de treino (TargetSpec.compute), e status_<saída> vira 'resolvido' ou 'sem_target' (t+n em outra semana).
 
-Para o app, cada saída leva `valido` (o candle t+n não cai na semana seguinte; mesma regra do alvo de treino, com a
-hora do último candle de sexta MEDIDA na base) e `aprovada` (venceu todas as linhas de base no holdout).
+Para o app, cada saída leva `valido` (o candle t+n não cai depois do último candle de sexta, com o horário dele MEDIDO
+na base) e `aprovada` (venceu todas as linhas de base no holdout).
 """
 from datetime import datetime
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -19,18 +20,28 @@ from ncp.features.target import TargetSpec, target_column
 STATUS_PENDING, STATUS_DONE, STATUS_NO_TARGET = "pendente", "resolvido", "sem_target"
 
 
-def friday_last_hour(bronze_df: pd.DataFrame) -> int | None:
-    """Hora do último candle das sextas, a mais frequente na base (21h em 389 de 390 sextas, medido em 2026-10-24)."""
-    fri = bronze_df[pd.to_datetime(bronze_df["datetime"]).dt.weekday == 4]
+class FridayClose(NamedTuple):
+    """Fim da semana de negociação: horário do último candle das sextas (desde a meia-noite) e duração do candle."""
+    last_candle: pd.Timedelta
+    step: pd.Timedelta
+
+
+def friday_close(bronze_df: pd.DataFrame, step: pd.Timedelta) -> FridayClose | None:
+    """Horário do último candle das sextas, o mais frequente na base (Ger40: 21h em 389 de 390 sextas, medido em
+    2026-10-24)."""
+    dt = pd.to_datetime(bronze_df["datetime"])
+    fri = dt[dt.dt.weekday == 4]
     if fri.empty:
         return None
-    last = pd.to_datetime(fri["datetime"]).groupby(pd.to_datetime(fri["datetime"]).dt.date).max().dt.hour
-    return int(last.mode().iloc[0])
+    last = fri.groupby(fri.dt.date).max()
+    return FridayClose((last - last.dt.normalize()).mode().iloc[0], step)
 
 
-def crosses_weekend(candle_dt: pd.Timestamp, n: int, last_hour: int | None) -> bool:
-    """O candle t+n cairia na semana seguinte? Só a sexta importa (os candles H1 do dia são consecutivos)."""
-    return last_hour is not None and candle_dt.weekday() == 4 and candle_dt.hour + n > last_hour
+def crosses_weekend(candle_dt: pd.Timestamp, n: int, friday: FridayClose | None) -> bool:
+    """O candle t+n cairia depois do último candle de sexta (na semana seguinte)? Só a sexta importa; pausas raras
+    (ex.: feriados do BTCUSD) viram `sem_target` na resolução."""
+    return (friday is not None and candle_dt.weekday() == 4
+            and candle_dt + n * friday.step > candle_dt.normalize() + friday.last_candle)
 
 
 def candle_table(symbol: str, timeframe: str, target: str) -> str:
@@ -122,7 +133,7 @@ def resolve(engine, table, bronze_df: pd.DataFrame, target: TargetSpec) -> int:
 
 def payload(candle_datetime: str, model_version: str, close: float, values: dict[str, list[float]], quantiles,
             created_at: str | None = None, real: dict | None = None, status: dict | None = None,
-            approved=None, last_hour: int | None = None) -> dict:
+            approved=None, friday: FridayClose | None = None) -> dict:
     """Previsão para o app: % do fechamento, pontos e níveis de preço (máxima acima e mínima abaixo do
     fechamento; amplitude sem nível), com `n` (candle t+n), `valido` e `aprovada`."""
     dt = pd.Timestamp(candle_datetime)
@@ -133,7 +144,7 @@ def payload(candle_datetime: str, model_version: str, close: float, values: dict
         sign = {"maxima": 1, "minima": -1}.get(component)
         out = {"output": o, "component": component, "n": int(n), "quantiles": list(quantiles), "pct": list(vals),
                "points": points, "levels": [close + sign * p for p in points] if sign else None,
-               "valido": not crosses_weekend(dt, int(n), last_hour),
+               "valido": not crosses_weekend(dt, int(n), friday),
                "aprovada": approved is None or o in approved}
         if real is not None:
             r = real.get(o)
@@ -143,12 +154,12 @@ def payload(candle_datetime: str, model_version: str, close: float, values: dict
             "created_at": created_at, "outputs": outputs}
 
 
-def rows_payload(df: pd.DataFrame, outputs, quantiles, approved=None, last_hour: int | None = None) -> list[dict]:
+def rows_payload(df: pd.DataFrame, outputs, quantiles, approved=None, friday: FridayClose | None = None) -> list[dict]:
     """Linhas lidas da tabela -> payloads (com o valor real e o status de cada saída)."""
     out = []
     for r in df.to_dict("records"):
         real = {o: None if pd.isna(r[f"real_{o}"]) else float(r[f"real_{o}"]) for o in outputs}
         out.append(payload(r["candle_datetime"].strftime("%Y-%m-%d %H:%M:%S"), r["model_version"], float(r["close"]),
                            {o: [float(r[q_col(o, q)]) for q in quantiles] for o in outputs}, quantiles,
-                           r["created_at"], real, {o: r[f"status_{o}"] for o in outputs}, approved, last_hour))
+                           r["created_at"], real, {o: r[f"status_{o}"] for o in outputs}, approved, friday))
     return out

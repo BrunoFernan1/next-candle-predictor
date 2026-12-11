@@ -17,8 +17,8 @@ em um gráfico de candlesticks. A decisão de operar é sempre do usuário, manu
 ## Escopo do MVP
 - Ativo: Ger40 (DAX Cash Index). Timeframe: H1. Horizontes: n = 1, 2, 3.
 - Target binário: close[t+n] > close[t] (empate/queda = 0). Excluir amostras cujo
-  horizonte atravessa o fim de semana. Outros alvos (zona morta, horizontes maiores, formato do
-  candle) só no laboratório por enquanto (ver "Alvos alternativos" em Comandos).
+  horizonte atravessa o fim de semana (`target.horizon_rule = "mesma_semana"`). Outros alvos (zona morta,
+  horizontes maiores, formato do candle) só no laboratório por enquanto (ver "Alvos alternativos" em Comandos).
 - Visão de longo prazo (usuário, 2026-10-24): prever o FORMATO dos próximos candles (direção, tamanho,
   máxima, mínima) para desenhar no gráfico o candle/sequência mais provável. Projetar código genérico
   no tipo de alvo, sem fixar "P(alta)" onde não for preciso.
@@ -30,7 +30,92 @@ em um gráfico de candlesticks. A decisão de operar é sempre do usuário, manu
 - Sessão: 01–21h no inverno europeu, 02–21h no verão (início ancorado em 00:00 UTC).
   Pausa diária de 4–5h é normal, não é buraco.
 - real_volume = 0 sempre → usar só tick_volume. spread vem em points (point = 0,01).
-- copy_rates_from_pos exige count < maxbars (terminal com maxbars = 100000).
+- copy_rates_from_pos exige count < maxbars (terminal com maxbars = 1.000.000 desde 2026-10-26; antes 100.000;
+  mudar "Máx. barras no gráfico" só vale depois de reiniciar o MT5).
+
+## Fatos dos dados do BTCUSD M5 (instrumento `btcusd_m5`, medidos em 2026-10-26)
+- Bronze `bronze_btcusd_m5`: 845.537 candles de 2015-03-26 03:00 a 2026-10-26 22:00 (carga completa com maxbars =
+  1.000.000; o novo valor só valeu depois de reiniciar o MT5; com 100.000 o M5 começava em 2025-10-20). 0 duplicados,
+  0 OHLC inconsistente.
+- Candles faltantes (buracos de 10 a 60 min) por ano: 2015 83%, 2016 67%, 2017 20% (spread 0 até 2017) -> inúteis;
+  2018 0,7%; 2019 3,2%; 2020 0,5%; 2021 0,4%; de 2022 em diante <= 0,1%.
+- Pregão: até 2024-03-23 fechava no fim de semana (último candle sexta 22:55, volta domingo 23:00); desde 2024-03-30
+  negocia 7 dias, 288 candles/dia, pausa semanal sexta 23h -> sábado 09h (10 h; 11 h, de sexta 22h, nas semanas em que
+  só os EUA já mudaram de horário: a pausa segue Nova York); 25/12 e 01/01 com pausa de 24 h.
+- Horário de verão no relógio do servidor: na primavera pula de 02h para 03h (2025-03-30, 2026-03-29: buraco de 1 h);
+  no outono o dia tem 288 candles, sem hora repetida (~1 h real some sem buraco visível); antes de 2024-03 as trocas
+  caíam no fim de semana fechado. Falha real: 40 min no sábado 2026-10-24.
+- tick_volume mudou de patamar em 2025-12 (mediana mensal 97 a 649 de 2024-01 a 2025-11; 739 a 3.273 desde 2025-12).
+  As features base usam só o tick_volume relativo (razão sobre a média dos 10 candles).
+- Spread (points): mediana 3.000 em 2018–2020 (maior que a amplitude mediana do candle); mediana mensal 4.019 a 9.500
+  desde 2024 (9.150 em 2025-12 e 2026-01). De 2025-10-20 a 2026-10-26: spread mediano 4.568 x amplitude mediana do
+  candle 10.211 points (spread/amplitude mediana 0,49).
+- Custo medido: features base de 2019-12 a 2026-10 em 2 s (576.271 linhas completas, processo ~1 GB); 1 LightGBM de
+  quantil com 505 mil linhas = 5 s; 1 RandomForest (`[models.random_forest]`) com 505 mil linhas = 134 s.
+- Alvo e validação (M2, 2026-10-26): treino desde 2020-01-01, walk-forward desde 2022-01 (51 folds), MESMO holdout do
+  Ger40 (2026-04-01 a 2026-10-16). Regra de validade `target.horizon_rule = "consecutivos"`: t+n só vale se
+  datetime[t+n] - datetime[t] = n x 5 min (exclui pausas e buracos, não a virada de semana): 569.956 linhas desde 2020,
+  sem alvo 0,14% (n=1) / 0,27% / 0,41% (n=3), a maioria às sextas; taxa de alta ~0,50.
+- Laboratório da M2 (experimento MLflow `btcusd_m5_laboratorio`, receitas iguais às do Ger40, sem grupos):
+  `candle_n123` (30 folds, avaliado calibrado K=6 em 2024-04..2026-03): o controle venceu as 4 linhas de base nas 9
+  saídas com significância (pinball média 0,03187; calibrado 0,03179; melhor linha de base `amplitude_media` 0,03249;
+  faixa de 80% calibrada com 79,4–80,4% dentro). Direção (RF sem peso, 24 folds, UMA vez): log-loss média 0,69227 x
+  0,69315 (taxa constante) e 0,69324 (persistência), as 3 saídas significativas, AUC 0,525; mas SEM utilidade: nas
+  faixas 10/20/30% mais confiantes o acerto é 53–56% x breakeven 71–84% (spread), pontos líquidos −53 a −62 por
+  operação (pontos = USD por 1 BTC). Decisão do usuário (2026-10-27): MANTER o modelo de direção do BTC mesmo assim
+  (segue para walk-forward/holdout na M3 e para o app na M4); o formato do candle também segue para a M3.
+- M3 (2026-10-29 a 31; MLflow `btcusd_m5_laboratorio` e `btcusd_m5_baselines`): os grupos do próprio ativo (`barras`,
+  `diario`, `swings`, `micro_canais`, `pullbacks`; `medias` e os de outros ativos ficaram de fora: exigem M30/bronzes
+  H1) não têm vazios nem infinitos no BTC. Laboratório do `candle_n123` (30 folds, calibrado K=6, Holm entre 6): os 6
+  passaram no critério da média (`barras` −1,7%, `swings` −0,6%, `diario` −0,5%, `pullbacks` −0,06%, `micro_canais`
+  ~0% com p = 0,045, os 5 juntos −1,8%; `swings` não tinha passado no Ger40). Walk-forward completo (51 folds,
+  calibrado K=6, avaliado 2022-07..2026-03; controle + os 6, decisão do usuário): controle 0,03332 (melhor linha de
+  base `amplitude_media` 0,03413); passaram `barras` 0,03279, `diario` 0,03315, `swings` 0,03314, `pullbacks` 0,03330
+  e os 5 juntos 0,03273 (9/9 saídas cada); `micro_canais` NÃO (p = 0,48); faixa de 80% com 79,6–80,1% dentro. Regra
+  fixada antes -> os 5 juntos (87 features; −0,00007 x `barras` sozinho, p = 0; melhor que o controle em todos os
+  anos de 2022 a 2026, −1,5% a −2,5%). Walk-forward da direção (grade completa, 36 combinações, 27h34): vencedor
+  `random_forest__half_life_6m` 0,69148 x taxa constante 0,69315 e persistência 0,69279 (3 horizontes significativos,
+  AUC 0,531), sem utilidade (acerto 54,5–57,1% x breakeven 81–101%; −54 a −60 pontos por operação). Para a M4:
+  `pullbacks` exige `live.features_lookback` > 500 no BTC (`pb_l_count` chega a 564) e `diario` precisa do dia
+  anterior inteiro (288 candles).
+  HOLDOUTS (2026-10-31, UMA vez cada): controle (run `holdout_candle_n123_20261031-1859`; walk-forward mensal de
+  2026-04-01 a 2026-10-16, calibrado K=6) venceu as 4 linhas de base nas 9 saídas (pinball média 0,02558 x
+  `amplitude_media` 0,02602). Os 5 grupos x controle (run
+  `holdout_candle_n123_barras+diario+swings+micro_canais+pullbacks_20261031-2049`, `stage = holdout_grupos`): APROVADO
+  — 0,02510 x 0,02558 (−1,9%, p = 0), as 9 saídas melhores com significância, melhor que o controle em todos os 7
+  meses (63/63 mês x saída) e vence as 4 linhas de base nas 9 saídas; faixa de 80% com 80,7–81,8% dentro. Direção
+  (`run_baselines --stage holdout`): `random_forest__half_life_6m` 0,69218 x taxa constante 0,69316 e persistência
+  0,69294, 3 horizontes significativos (AUC 0,524) -> `btcusd_m5_direction` v1 `challenger` (treinado até
+  2026-10-26 22:00); sem utilidade (acerto 53,1–56,2% x breakeven 71–85%; −37 a −43 pontos por operação). O holdout
+  da direção usa todos os candles desde `holdout_start` até o fim da bronze (aqui 2026-10-26 22:00, 56.561 linhas),
+  não para em `holdout_end` como o do formato do candle (corrigido na M4: desde 2026-12-10 os holdouts da direção e da
+  rede também param em `holdout_end`, `ncp.training.dataset.until_holdout_end`).
+  M4 (2026-12-10): o app ficou desligado de 2026-10-26 22:00 a 2026-12-07 e a bronze ganhou um buraco de 41 dias (o
+  feed lia só `data.incremental_candles` = 1.000 candles = 3,5 dias de M5, sem checar buraco) -> o feed agora lê do MT5
+  o trecho que falta (`LiveFeed.fetch_closed`, mesma regra `needs_full_reload` do update) e a bronze foi recarregada com
+  `--full` (857.701 candles até 2026-12-10 16:40, 0 duplicados, 0 OHLC inconsistente; desde 2026-10-01 só as pausas
+  semanais e a falha de 10-24). `btcusd_m5_candle` v1 registrada com os 5 grupos (run
+  `registro_candle_n123_20261210-1413`, treinada até 2026-10-16 22:50, calibração 2026-05 a 2026-10, 9/9 saídas
+  aprovadas; 1h20 de registro) e PROMOVIDA a champion junto com `btcusd_m5_direction` v1 (`live.direction_model = true`,
+  `live.candle_model = "btcusd_m5_candle"`). `live.features_lookback` = 900 no BTC (opções 600/900/1200/1500, a menor
+  com diferença zero: com 600, 30 de 41 candles fora da amostra com `day_` diferente do treino; com 900, zero em 41
+  sorteados e nos 155 piores casos = 1º candle de cada dia + maiores `bar_ema_gap_bars`, `swing_*_age`, `mc_*_len`,
+  `pb_*_count` em relação ao histórico lido; ~3 s por previsão). App: previsões ao vivo x recalculadas com diferença 0
+  (formato) e 2e-16 (direção). Fora da amostra até 2026-12-10 18:35: formato vence `amplitude_media` nas 9 saídas
+  (14.799 candles, 9 semanas, p <= 0,001; faixa de 80% com 77,5–80,5% dentro); direção melhor que a persistência em
+  n=1 e n=2 (p = 0,026 e 0,042), n=3 sem diferença, sem utilidade (acerto 53,5–57,3% x breakeven 64,5–73,7%; −34 a
+  −42 pontos por operação). Desempenho: `performance.baseline` = `persistencia__half_life_6m`,
+  `performance.candle_baseline` = `amplitude_media__sem_peso`; retreino contra `retrain.baseline_rivals` = as 2
+  ingênuas do walk-forward da direção.
+  1º retreino (2026-12-10, 6h30; experimento `btcusd_m5_retreino`, mini walk-forward de 24 meses 2024-12 a 2026-11):
+  direção (RF, ~5 a 10 min por mês) log-loss média 0,69217 x taxa constante 0,69316 e
+  persistência 0,69301, os 6 contrastes significativos (AUC 0,524) -> `btcusd_m5_direction` v2 `challenger`
+  (treinado até 2026-12-10 18:45); formato do candle (calibrado K=6, avaliado de 2025-06; ~6 a 7 min por mês) pinball
+  média 0,02729 x `amplitude_media` 0,02831 (melhor linha de base), as 36 comparações (9 saídas x 4 linhas de base)
+  significativas, faixa de 80% com 80,4% dentro -> `btcusd_m5_candle` v2 `challenger` (treinado até 2026-12-10 22:20,
+  calibração 2026-06 a 2026-11). Os dois `treinado_ate` diferem porque o app segue gravando a bronze durante o retreino.
+  As duas v2 PROMOVIDAS a champion no mesmo dia (v1 -> `ex_champion`; OK do usuário) e o cache do walk-forward da
+  direção do BTC apagado pelo `cleanup_models.bat --apply` (36 arquivos, 2.277,8 MB).
 
 ## Modelagem e validação
 - Ordem: linhas de base (ingênua, RandomForest, LightGBM) → PyTorch multi-saída
@@ -74,6 +159,25 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   (pacote `ncp` em `src/`).
 - Configuração: valores em `config/settings.toml`, lidos por `ncp.config.get_settings()`;
   segredos/URIs em `.env` (modelo em `.env.example`).
+- Vários instrumentos (ativo + tempo gráfico; M0 aprovada em 2026-10-26): as seções do settings.toml são as do
+  instrumento padrão (`[instruments] default = "ger40_h1"`); cada outro instrumento terá `[instruments.<nome>]` só com o
+  que muda (mesclado por cima; `targets` é só dele; experimentos do MLflow e modelos registrados próprios são
+  obrigatórios; `storage`, `live.port`, `live.poll_seconds` e `features.cross_assets` valem para todos).
+  `get_settings()` devolve a configuração do instrumento atual: `use_instrument(nome)` (app), variável
+  `NCP_INSTRUMENTO` ou a opção `--instrumento <nome>` de todos os scripts .bat (sem ela = padrão, tudo como antes).
+  Caches do padrão ficam onde estão; os dos outros em `data/instrumentos/<nome>/` (`ncp.config.instrument_path`).
+  App: um posto por instrumento, todos na mesma thread do MT5 (`ncp.live.feed.FeedLoop`); rotas e WebSocket com
+  `?instrumento=` (padrão = o padrão); seletor no cabeçalho só com 2+ instrumentos (lembrado em localStorage
+  `ncp.instrumento`); rótulos de horizonte pelo tempo gráfico (`timeframe_minutes`). Ger40 conferido depois da M0:
+  configuração idêntica, mesmas chaves de cache do laboratório, features e previsões da v3 com diferença zero.
+  Instrumento em preparação: BTCUSD M5 (`[instruments.btcusd_m5]`; M1 = dados, FEITA em 2026-10-26: bronze desde
+  2015 + gráfico ao vivo no app, sem modelos (`live.direction_model = false`, `live.candle_model = ""`;
+  `data.cross_asset_history = false` não atualiza as bronzes dos outros ativos); M2 = alvo n = 1, 2, 3 e validação,
+  FEITA em 2026-10-26 (`candle_n123` -> `btcusd_m5_candle`; direção testada UMA vez no laboratório, sem utilidade, e
+  mantida pelo usuário; ver "Fatos dos dados do BTCUSD M5"); M3 = grupos, walk-forward e holdouts (FEITA em
+  2026-10-31: `candle_n123` + os 5 grupos do próprio ativo aprovado no holdout; direção registrada como
+  `btcusd_m5_direction` v1 `challenger`); M4 = registro do formato do candle, app e retreino, FEITA em 2026-12-10: `btcusd_m5_candle` v1 e `btcusd_m5_direction`
+  v1 champions no app; depois do 1º retreino, as duas v2 champions).
 - MLflow: `scripts\start_mlflow.bat` → UI em http://localhost:5000 (Ctrl+C para parar).
 - Dados: `scripts\update_data.bat` (incremental) ou `scripts\update_data.bat --full`
   (MT5 aberto) → tabelas `bronze_ger40_h1` e `bronze_ger40_m30` (`data.extra_timeframes`) +
@@ -95,12 +199,13 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   (`barras`, `diario`, `swings`, `micro_canais`, `pullbacks`); `medias` e outros ativos ainda NÃO (aviso e sem previsão
   do formato; exigiriam M30/outras bronzes e histórico longo: SMA200 do W1 = 200 semanas). `live.features_lookback`
   = 500 desde 2026-10-26 (`bar_ema_gap_bars` é uma contagem sem limite sobre a EMA20: com 60 candles, 149 de 2.899
-  ficavam diferentes do treino; com 120 ou mais, nenhum).
+  ficavam diferentes do treino; com 120 ou mais, nenhum); BTCUSD M5 = 900 (M4; ver "Fatos dos dados do BTCUSD M5").
 - Laboratório de features (MLflow rodando): `scripts\lab.bat --experimentos medias diario medias+diario`
   → receita `lab.recipe` com controle (conjunto base) x controle + grupos, nos `lab.folds` (=24)
   últimos folds ANTES do holdout, + linhas de base ingênuas; experimento MLflow `ger40_h1_laboratorio`;
-  cache em `data/lab_cache/`. Funil: vencer o controle com significância nos 3 horizontes →
-  walk-forward completo → holdout → dados ao vivo (depois de 2026-10-16).
+  cache em `data/lab_cache/` (desde 2026-10-30 cada experimento libera as suas previsões logo depois de registrado;
+  saída idêntica, conferida refazendo do cache o laboratório de grupos do BTC). Funil: vencer o controle com
+  significância nos 3 horizontes → walk-forward completo → holdout → dados ao vivo (depois de 2026-10-16).
   Resultado (2026-10-24, 15 experimentos): NENHUM grupo passou da 1ª etapa (controle 0,69054;
   `medias` e a combinação dos 6 grupos de outros ativos pioraram com significância; os demais
   empataram ou pioraram em n=1). Nenhum grupo promovido; próximo passo aprovado = mudar o target
@@ -119,7 +224,7 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   quantil, em larguras da faixa, estimado nas previsões fora da amostra dos K meses anteriores). Com grupos
   (`--calibracao 6 --experimentos barras diario`), UMA janela: controle e grupos calibrados com ela e comparados
   calibrados, como o modelo em produção (linhas de base ingênuas sem calibração).
-  Linha de base sazonal `amplitude_hora` (mesma hora nos `seasonal_window_days` dias anteriores).
+  Linha de base sazonal `amplitude_hora` (mesmo horário, hora:minuto, nos `seasonal_window_days` dias anteriores).
 - Holdout de alvos (MLflow rodando): `scripts\holdout_alvo.bat --alvo <nome>` (`ncp.training.target_holdout`;
   UMA vez por alvo, `--force` para repetir): walk-forward mensal dentro do holdout (`holdout_start` até
   `holdout_end` = 2026-10-16), calibração com `calibration_months` do alvo; não registra modelo.
@@ -162,8 +267,9 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   promover). Gráfico
   com até 3 faixas (t+1..t+3) nas posições dos candles, rótulos máx/mín no eixo só de t+1, "Faixas anteriores"
   só de t+1; card "Próximos candles" (tabela por candle); leitura sob o cursor com as faixas previstas 1, 2 e 3
-  candles antes. Saídas que cairiam na semana seguinte ficam ocultas (`valido`; hora do último candle de sexta
-  medida na base = 21h). Guia Desempenho com seletor de candle (cor = componente). Retreino usa o alvo do
+  candles antes. Saídas que cairiam na semana seguinte ficam ocultas (`valido`; `FridayClose` = horário mais comum do
+  último candle de sexta na bronze + duração do candle: Ger40 21h, BTC 22:55; t+n é da semana seguinte se o candle + n x
+  duração passa desse horário; até 2026-12-10 só em horas inteiras). Guia Desempenho com seletor de candle (cor = componente). Retreino usa o alvo do
   champion (tag `alvo`) e herda a aprovação por saída.
 - Registro de alvos (etapa 7a, MLflow rodando): `scripts\registrar_alvo.bat --alvo candle_n1`
   (`ncp.training.target_register`): exige holdout aprovado; treina até `holdout_end`; calibração FIXA com
@@ -191,10 +297,13 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
 - Linhas de base (MLflow rodando): `scripts\train_baselines.bat --stage walk-forward`
   (~3–3,5 h; retomável, cache em `data/walk_forward/`) e depois
   `scripts\train_baselines.bat --stage holdout` (UMA vez; registra o vencedor como
-  `challenger`, retreinado com todos os dados). Experimento MLflow: `ger40_h1_baselines`.
+  `challenger`, retreinado com todos os dados até `holdout_end`; até 2026-12-10, até o fim da bronze). Experimento
+  MLflow: `ger40_h1_baselines`.
+  Desde 2026-10-27 o walk-forward guarda na memória só as métricas de cada combinação e relê do cache o vencedor e
+  os ingênuos no fim (as 36 combinações do BTCUSD M5 não cabem; resultado idêntico, conferido com o mesmo cache).
 - Rede (Fase 5, MLflow rodando): `scripts\train_dl.bat --stage select` (12 configs nos últimos
   24 folds) → `--stage walk-forward` (vencedora, 63 folds, média de 3 sementes + linhas de base)
-  → `--stage holdout` (UMA vez; só registra `challenger` se vencer todas as linhas de base no
+  → `--stage holdout` (UMA vez, dados até `holdout_end`; só registra `challenger` se vencer todas as linhas de base no
   walk-forward e no holdout). Cache em `data/dl_cache/`; experimento MLflow `ger40_h1_dl`.
   Grade e treino em `[dl]` do settings.toml.
 - Modelos de sequência: o app passa ao modelo as últimas `sequence_length` linhas de features
@@ -215,7 +324,10 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   ou `scripts\start_app.bat` → http://localhost:8000 (MT5 aberto). MLflow é
   opcional: o app usa a cópia local do champion em `data/live_model/` (baixada quando o
   MLflow está ligado; troca de champion vale ao reiniciar o app). Previsões ao vivo vão para
-  `predictions_ger40_h1` (uma por candle/versão; nunca retroativas). Hora atual do servidor =
+  `predictions_ger40_h1` (uma por candle/versão; nunca retroativas: candle fechado detectado mais de
+  `live.max_prediction_delay_candles` (=1) candles depois de fechar fica sem previsão; em horas até 2026-12-10). Com o
+  app desligado por mais que `data.incremental_candles`, o feed lê do MT5 o trecho que falta (`LiveFeed.fetch_closed`;
+  antes ficava um buraco na bronze). Hora atual do servidor =
   relógio do PC em `market.server_timezone`. Front-end em `app/web/` (tema escuro, alta azul /
   baixa vermelho, validado com a skill dataviz); Lightweight Charts 5.2.1 em `app/web/vendor/`.
 - Guia Desempenho (`#desempenho` no app; `ncp.live.performance`, `GET /api/performance`): métricas do

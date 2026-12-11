@@ -23,10 +23,10 @@ import mlflow
 import pandas as pd
 from tqdm import tqdm
 
-from ncp.config import get_settings
+from ncp.config import add_instrument_argument, get_settings, set_instrument
 from ncp.features.target import TargetSpec, output_label, target_spec
 from ncp.training.calibration import rolling_calibration
-from ncp.training.dataset import load_training_data, purge_candles
+from ncp.training.dataset import holdout_window, load_training_data, purge_candles
 from ncp.training.retrain import parse_recipe
 from ncp.training.run_baselines import (check_mlflow, evaluate, fit_predict, frame_loss, log_tables, mean_significance,
                                         prediction_frame)
@@ -35,12 +35,6 @@ from ncp.training.splits import walk_forward_folds
 
 MODEL = "modelo"
 RAW = "modelo_sem_calibracao"
-
-
-def holdout_window(settings) -> tuple[pd.Timestamp, pd.Timestamp]:
-    """[início, fim) do holdout: holdout_end é o último dia incluído."""
-    v = settings["validation"]
-    return pd.Timestamp(v["holdout_start"]), pd.Timestamp(v["holdout_end"]) + pd.Timedelta(days=1)
 
 
 def monthly_predictions(recipe: str, data: pd.DataFrame, folds, feats, target: TargetSpec) -> pd.DataFrame:
@@ -129,7 +123,9 @@ def main() -> None:
     parser.add_argument("--grupos", default="",
                         help="grupos de features do modelo, ex.: barras ou barras+diario (compara com o controle)")
     parser.add_argument("--force", action="store_true", help="roda de novo mesmo se o holdout deste alvo já rodou")
+    add_instrument_argument(parser)
     args = parser.parse_args()
+    set_instrument(args.instrumento)
 
     s = get_settings()
     try:

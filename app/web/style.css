@@ -60,6 +60,11 @@ body {
 .brand-mark { width: 32px; height: 32px; }
 .brand-name { font-weight: 650; font-size: 16px; letter-spacing: 0.2px; }
 .brand-sub { color: var(--muted); font-size: 12px; }
+.inst-select {
+  background: var(--surface-2); color: var(--text-primary); border: 1px solid var(--border);
+  border-radius: 6px; font: inherit; padding: 1px 4px; cursor: pointer;
+}
+.inst-select:focus-visible { outline: 2px solid var(--up); outline-offset: 1px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .chip {
   display: inline-flex; align-items: center; gap: 8px;
@@ -127,7 +132,9 @@ body {
 .hint { margin: 12px 0 0; color: var(--muted); font-size: 12px; }
 
 /* ---------- gráfico ---------- */
-.chart-card { display: flex; flex-direction: column; min-height: 560px; padding: 12px 12px 8px; }
+.chart-card { display: flex; flex-direction: column; min-height: min-content; padding: 12px 12px 8px; }
+/* min-content: cabeçalho + quadro das faixas previstas + gráfico (440 px); com 560 px fixos o gráfico vazava do
+   cartão em janelas baixas ou estreitas (2026-12-10) */
 .chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 0 4px 8px; }
 .readout { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; }
 .readout-time { color: var(--text-secondary); font-weight: 600; }
@@ -312,7 +319,8 @@ body {
 
 @media (max-width: 1100px) {
   .perf-two { grid-template-columns: 1fr; }
-  .layout { grid-template-columns: 1fr; }
+  .layout { grid-template-columns: 1fr; flex: none; }   /* em coluna única, altura do conteúdo (gráfico e cartões
+                                                          laterais não se sobrepõem) */
   .topbar { flex-wrap: wrap; }
   .chips { margin-left: 0; order: 3; width: 100%; }
 }

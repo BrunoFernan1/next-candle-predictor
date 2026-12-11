@@ -8,7 +8,7 @@ dos outros ativos de features.cross_assets (pacote 2).
 """
 import argparse
 
-from ncp.config import get_settings
+from ncp.config import add_instrument_argument, get_settings, set_instrument
 from ncp.data import bronze, mt5_source
 from ncp.data.quality import print_report, quality_report, timeframe_hours
 
@@ -24,8 +24,12 @@ def all_timeframes() -> list[str]:
 
 
 def extra_symbols() -> list[str]:
-    """Outros ativos (H1) usados como informação para o Ger40, sem repetição, na ordem da config."""
-    groups = get_settings()["features"].get("cross_assets", {})
+    """Outros ativos (H1) usados como informação para o Ger40, sem repetição, na ordem da config (só nos
+    instrumentos com data.cross_asset_history, que vale true quando ausente)."""
+    s = get_settings()
+    if not s["data"].get("cross_asset_history", True):
+        return []
+    groups = s["features"].get("cross_assets", {})
     return list(dict.fromkeys(s for symbols in groups.values() for s in symbols))
 
 
@@ -68,7 +72,10 @@ def run(full: bool = False) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Atualiza a bronze a partir do MT5 (somente leitura).")
     parser.add_argument("--full", action="store_true", help="recarrega todo o histórico disponível")
-    run(full=parser.parse_args().full)
+    add_instrument_argument(parser)
+    args = parser.parse_args()
+    set_instrument(args.instrumento)
+    run(full=args.full)
 
 
 if __name__ == "__main__":

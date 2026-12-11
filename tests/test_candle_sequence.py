@@ -38,16 +38,30 @@ def test_outputs_approved_needs_every_rival():
 
 
 def test_weekend_rule_and_payload_flags():
-    assert candle_predictions.friday_last_hour(synthetic_bronze(weeks=2)) == 21
+    h1, crosses = pd.Timedelta(hours=1), candle_predictions.crosses_weekend
+    fri = candle_predictions.friday_close(synthetic_bronze(weeks=2), h1)
+    assert fri == (pd.Timedelta(hours=21), h1)
     fri19, fri21, thu21 = pd.Timestamp("2026-09-25 19:00"), pd.Timestamp("2026-09-25 21:00"), pd.Timestamp("2026-09-24 21:00")
-    assert not candle_predictions.crosses_weekend(fri19, 2, 21) and candle_predictions.crosses_weekend(fri19, 3, 21)
-    assert candle_predictions.crosses_weekend(fri21, 1, 21) and not candle_predictions.crosses_weekend(thu21, 3, 21)
+    assert not crosses(fri19, 2, fri) and crosses(fri19, 3, fri)
+    assert crosses(fri21, 1, fri) and not crosses(thu21, 3, fri) and not crosses(fri21, 1, None)
     values = {o: [0.01, 0.05, 0.2] for o in SEQ.outputs}
-    p = candle_predictions.payload("2026-09-25 20:00:00", "2", 20000.0, values, QS, approved=APPROVED, last_hour=21)
+    p = candle_predictions.payload("2026-09-25 20:00:00", "2", 20000.0, values, QS, approved=APPROVED, friday=fri)
     by = {o["output"]: o for o in p["outputs"]}
     assert [by[f"maxima_{n}"]["valido"] for n in (1, 2, 3)] == [True, False, False]
     assert by["amplitude_3"]["aprovada"] is False and by["amplitude_2"]["aprovada"] is True
     assert by["minima_2"]["n"] == 2 and by["minima_2"]["levels"][1] == pytest.approx(20000 - 10)
+
+
+def test_weekend_rule_counts_candles_of_the_timeframe():
+    """M5 (BTCUSD): o último candle de sexta é o das 22:55; só as saídas depois dele ficam inválidas."""
+    days = [pd.date_range(f"2026-09-{d} 00:00", f"2026-09-{d} 22:55", freq="5min") for d in (24, 25)]
+    m5 = pd.Timedelta(minutes=5)
+    fri = candle_predictions.friday_close(pd.DataFrame({"datetime": days[0].append(days[1])}), m5)
+    assert fri == (pd.Timedelta(hours=22, minutes=55), m5)
+    crosses = candle_predictions.crosses_weekend
+    assert not any(crosses(pd.Timestamp("2026-09-25 21:00"), n, fri) for n in (1, 2, 3))   # em horas, ficava inválido
+    assert not crosses(pd.Timestamp("2026-09-25 22:45"), 2, fri) and crosses(pd.Timestamp("2026-09-25 22:45"), 3, fri)
+    assert crosses(pd.Timestamp("2026-09-25 22:55"), 1, fri) and not crosses(pd.Timestamp("2026-09-24 22:55"), 3, fri)
 
 
 class SeqPyfunc:
@@ -85,7 +99,7 @@ def run_feed(tmp_path, monkeypatch, closed: pd.Timestamp, candle_model: LiveCand
 def test_feed_logs_sequence_and_marks_weekend(tmp_path, monkeypatch, closed, invalid):
     closed = pd.Timestamp(closed)
     feed, engine, _ = run_feed(tmp_path, monkeypatch, closed, seq_model())
-    assert feed.candle_table == "predictions_ger40_h1_candle_n123" and feed.friday_last_hour == 21
+    assert feed.candle_table == "predictions_ger40_h1_candle_n123" and feed.friday_close.last_candle == pd.Timedelta(hours=21)
     lp = feed.state.latest_candle_prediction
     assert lp["candle_datetime"] == closed.strftime("%Y-%m-%d %H:%M:%S") and len(lp["outputs"]) == 9
     assert {o["n"] for o in lp["outputs"] if not o["valido"]} == invalid

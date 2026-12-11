@@ -1,6 +1,52 @@
 # Configuração central do projeto. Valores decididos na entrevista de 2026-10-11/18 (ver CLAUDE.md).
 # Não colocar valores fixos no código: ler daqui via ncp.config.
 
+[instruments]
+# Instrumento = ativo + tempo gráfico (multi-instrumento aprovado em 2026-10-26). As seções deste arquivo são as do
+# instrumento padrão; cada outro instrumento terá [instruments.<nome>] só com o que muda (mesclado por cima; `targets`
+# é só do instrumento; mlflow/lab/retrain/dl precisam de experimento e modelo próprios). Ver ncp.config.
+default = "ger40_h1"
+
+[instruments.btcusd_m5]          # BTCUSD M5 (aprovados em 2026-10-26: M1 = dados; M2 = alvo e validação)
+# Medido em 2026-10-26 (MT5, maxbars = 1000000): M5 desde 2015-03, com poucos buracos só a partir de 2018; fechava no
+# fim de semana até 2024-03-23 e negocia 7 dias desde 2024-03-30 (pausa de sexta 23h a sábado 09h, horário do
+# servidor); spread mediano ~49% da amplitude mediana do candle M5 no último ano. Detalhes no CLAUDE.md.
+market.symbol = "BTCUSD"
+market.timeframe = "M5"
+market.point = 0.01              # symbol_info.point do BTCUSD
+market.train_start = "2020-01-01"  # M2: <= 0,5% de candles faltando desde 2020 (2015–2017 inúteis; 2019 com 3,2%)
+validation.walk_forward_start = "2022-01"   # 2 anos de treino no 1º fold (regra do Ger40); holdout = as datas do Ger40
+target.horizon_rule = "consecutivos"   # t+1..t+n logo depois de t: nada atravessa a pausa semanal, feriados ou buracos
+data.extra_timeframes = []       # sem M30 (o grupo "medias" não é usado aqui)
+data.cross_asset_history = false # não atualiza as bronzes H1 dos outros ativos (são informação para o Ger40)
+mlflow.experiment_name = "btcusd_m5_baselines"
+mlflow.registered_model_name = "btcusd_m5_direction"
+lab.experiment_name = "btcusd_m5_laboratorio"
+retrain.experiment_name = "btcusd_m5_retreino"
+retrain.baseline_rivals = ["taxa_constante__window_48m", "persistencia__half_life_6m"]   # M4: as ingênuas do walk-forward
+                                                                                         # e do holdout da direção do BTC
+performance.baseline = "persistencia__half_life_6m"        # M4: melhor ingênua no holdout da direção do BTC (0,69294)
+performance.candle_baseline = "amplitude_media__sem_peso"  # M4: a linha de base mais forte no holdout do BTC (0,02602)
+dl.experiment_name = "btcusd_m5_dl"
+live.direction_model = true      # M4 (2026-12-10): btcusd_m5_direction champion (v1; v2 após o 1º retreino; mantida pelo usuário, sem utilidade)
+live.candle_model = "btcusd_m5_candle"   # M4 (2026-12-10): champion v1, v2 após o 1º retreino (candle_n123 + os 5 grupos do próprio ativo)
+live.features_lookback = 900     # M4 (2026-12-10): com 600, 30 de 41 candles fora da amostra com `day_` diferente do treino
+                                 # (falta o dia anterior); com 900, diferença zero em 41 sorteados e nos 155 piores casos
+                                 # (1º candle de cada dia + maiores contagens/idades em relação ao histórico lido)
+
+[instruments.btcusd_m5.targets.candle_n123]   # M2 (aprovado em 2026-10-26): os mesmos parâmetros do Ger40
+family = "formato_candle"
+horizons = [1, 2, 3]             # candles t+1, t+2 e t+3 (5, 10 e 15 min), cada um em relação ao close[t]
+components = ["maxima", "minima", "amplitude"]
+quantiles = [0.1, 0.5, 0.9]
+reference_window = 20            # 20 candles = 100 min
+seasonal_window_days = 20        # linha de base sazonal: mesmo horário (hora:minuto) nos 20 dias anteriores
+calibration_months = 6
+recipe = "lightgbm__sem_peso"
+baseline_rivals = ["quantil_constante__sem_peso", "amplitude_anterior__sem_peso", "amplitude_media__sem_peso",
+                   "amplitude_hora__sem_peso"]
+registered_model_name = "btcusd_m5_candle"
+
 [market]
 symbol = "Ger40"
 timeframe = "H1"
@@ -37,7 +83,7 @@ reversal_close_zone = 0.3333333333333333
 
 [target]
 horizons = [1, 2, 3]         # n candles à frente: close[t+n] > close[t]
-exclude_weekend_crossing = true
+horizon_rule = "mesma_semana"  # validade de t+n em TODOS os alvos: "mesma_semana" ou "consecutivos" (ncp.features.target)
 
 # Alvos alternativos (Etapa 0 da mudança de alvo, aprovada em 2026-10-24; ncp.features.target), usados
 # por `scripts\lab.bat --alvo <nome>`. O alvo padrão `direcao` (champion) é o de [target] acima.
@@ -155,7 +201,8 @@ features_lookback = 500        # candles passados usados nas features ao vivo (6
                                # diferente do treino; com 120 ou mais, nenhum; maior sequência desde 2019 = 81 barras)
 chart_candles = 500            # candles carregados no gráfico ao abrir (~5 semanas de H1)
 stale_tick_seconds = 120       # sem tick novo por esse tempo -> "sem negociação"
-max_prediction_delay_hours = 1 # candle fechado detectado depois disso não recebe previsão (sem retroativas)
+max_prediction_delay_candles = 1  # candle fechado detectado mais que isso (em candles) depois de fechar não recebe
+                                  # previsão (sem retroativas; em horas até 2026-12-10, mesmo valor para o H1)
 model_cache_dir = "data/live_model"
 candle_model = "ger40_h1_candle"   # formato do candle no app: champion deste modelo registrado (o alvo vem do modelo)
 

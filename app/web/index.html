@@ -16,7 +16,7 @@
       </svg>
       <div>
         <div class="brand-name">Next Candle</div>
-        <div class="brand-sub"><span id="symbol">Ger40</span> · <span id="timeframe">H1</span> · somente leitura</div>
+        <div class="brand-sub"><span id="instrument-fixed"><span id="symbol">Ger40</span> · <span id="timeframe">H1</span></span><select id="instrument" class="inst-select" aria-label="Ativo e tempo gráfico" hidden></select> · somente leitura</div>
       </div>
     </div>
     <div class="chips" role="status" aria-live="polite">
@@ -197,7 +197,7 @@
           <div class="table-wrap"><table class="grid-table" id="sp-metrics"></table></div>
           <p class="hint"><b>Pinball</b>: perda das faixas previstas (média dos quantis), em % do fechamento; menor é melhor.
             <b>Diferença</b> = modelo − linha de base (negativo = modelo melhor), com intervalo de 95% por bootstrap de semanas,
-            que só existe com 2 semanas ou mais. <b>Dentro da faixa</b> deveria ficar perto de 80%. Erro e largura em pontos do índice.</p>
+            que só existe com 2 semanas ou mais. <b>Dentro da faixa</b> deveria ficar perto de 80%. Erro e largura em pontos de preço.</p>
         </section>
 
         <section class="card">
