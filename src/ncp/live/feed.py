@@ -113,8 +113,8 @@ class LiveFeed:
         self.unsupported_groups = [g for g in groups if needs_m30([g]) or asset_symbols([g])]
         self.groups = [g for g in groups if g not in self.unsupported_groups]
         self.candle_duration = pd.Timedelta(hours=timeframe_hours(self.timeframe))
-        self.friday_close = candle_predictions.friday_close(bronze.read_bronze(self.engine, self.bronze_table),
-                                                            self.candle_duration)
+        self.friday_close = candle_predictions.friday_close_of_table(self.engine, self.bronze_table,
+                                                                     self.candle_duration)
         self.instrument = current_instrument()
         self.state = LiveState()
 

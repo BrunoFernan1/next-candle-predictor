@@ -37,6 +37,13 @@ def friday_close(bronze_df: pd.DataFrame, step: pd.Timedelta) -> FridayClose | N
     return FridayClose((last - last.dt.normalize()).mode().iloc[0], step)
 
 
+def friday_close_of_table(engine: sqlalchemy.Engine, table: str, step: pd.Timedelta) -> FridayClose | None:
+    """friday_close lendo da bronze só os candles de sexta (no SQL): no BTCUSD M5, 0,5 s em vez dos 5,7 s da bronze
+    inteira (medido em 2026-12-11). Mesmo resultado (as datas são gravadas como 'AAAA-MM-DD HH:MM:SS')."""
+    df = pd.read_sql(f"SELECT datetime FROM {table} WHERE strftime('%w', datetime) = '5'", engine)
+    return friday_close(df, step)
+
+
 def crosses_weekend(candle_dt: pd.Timestamp, n: int, friday: FridayClose | None) -> bool:
     """O candle t+n cairia depois do último candle de sexta (na semana seguinte)? Só a sexta importa; pausas raras
     (ex.: feriados do BTCUSD) viram `sem_target` na resolução."""

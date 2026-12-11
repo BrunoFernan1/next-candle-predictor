@@ -11,6 +11,8 @@ normalmente. Versões com aprovação parcial no holdout só expõem as saídas 
 import json
 import os
 import shutil
+import socket
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -106,11 +108,17 @@ def cache_dir() -> Path:
     return instrument_path(PROJECT_ROOT / get_settings()["live"]["model_cache_dir"])
 
 
-def mlflow_available(uri: str | None, timeout: float = 3) -> bool:
+def mlflow_available(uri: str | None, timeout: float = 0.5) -> bool:
+    """O servidor do MLflow responde? Primeiro uma conexão com limite de `timeout` s: no Windows, cada conexão recusada
+    leva ~2 s (medido em 2026-12-11: `localhost` 4,1 s, porque tenta o IPv6 antes; 127.0.0.1 2,0 s; com o limite,
+    0,5 s). Só com a porta aberta confere o /health."""
     if not uri:
         return False
     try:
-        urllib.request.urlopen(f"{uri}/health", timeout=timeout)
+        parts = urllib.parse.urlsplit(uri)
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        socket.create_connection((parts.hostname, port), timeout=timeout).close()
+        urllib.request.urlopen(f"{uri}/health", timeout=3)
         return True
     except Exception:
         return False
@@ -168,7 +176,8 @@ def _local_copy(root: Path) -> dict | None:
     return json.loads((latest / META_FILE).read_text(encoding="utf-8")) | {"path": str(latest)}
 
 
-def load_champion() -> LiveModel:
+def load_champion(online: bool | None = None) -> LiveModel:
+    """`online`: resultado de mlflow_available já checado (o app checa uma vez por início); None = checa aqui."""
     settings = get_settings()
     cfg = settings["mlflow"]
     root = cache_dir()
@@ -177,7 +186,7 @@ def load_champion() -> LiveModel:
 
     uri = os.environ.get("MLFLOW_TRACKING_URI")
     meta = None
-    if mlflow_available(uri):
+    if mlflow_available(uri) if online is None else online:
         mlflow.set_tracking_uri(uri)
         meta = _download_champion(MlflowClient(), cfg["registered_model_name"], cfg["champion_alias"], root)
         source = "mlflow"
@@ -202,8 +211,9 @@ def load_champion() -> LiveModel:
     )
 
 
-def load_candle_model() -> tuple[LiveCandleModel | None, str | None]:
-    """(modelo, motivo de não ter). Nunca levanta exceção: sem ele, o app de direção segue normalmente."""
+def load_candle_model(online: bool | None = None) -> tuple[LiveCandleModel | None, str | None]:
+    """(modelo, motivo de não ter). Nunca levanta exceção: sem ele, o app de direção segue normalmente.
+    `online`: como em load_champion."""
     settings = get_settings()
     name = settings["live"].get("candle_model")
     if not name:
@@ -213,7 +223,7 @@ def load_candle_model() -> tuple[LiveCandleModel | None, str | None]:
         root.mkdir(parents=True, exist_ok=True)
         warnings = []
         uri = os.environ.get("MLFLOW_TRACKING_URI")
-        if mlflow_available(uri):
+        if mlflow_available(uri) if online is None else online:
             mlflow.set_tracking_uri(uri)
             client = MlflowClient()
             if settings["mlflow"]["champion_alias"] not in client.get_registered_model(name).aliases:
