@@ -205,12 +205,16 @@ max_prediction_delay_candles = 1  # candle fechado detectado mais que isso (em c
                                   # previsão (sem retroativas; em horas até 2026-12-10, mesmo valor para o H1)
 model_cache_dir = "data/live_model"
 candle_model = "ger40_h1_candle"   # formato do candle no app: champion deste modelo registrado (o alvo vem do modelo)
+model_threads = 2              # threads por previsão no app (RandomForest e LightGBM; a máquina tem 8): as previsões não
+                               # mudam, só a velocidade; antes 7 (RF, n_jobs=-2) e todas (LightGBM). Aprovado em 2026-12-11
 
 [performance]
 # Guia Desempenho do app
 baseline = "taxa_constante__window_48m"   # rival ingênuo (melhor ingênuo da Fase 3), treinado até treinado_ate
 skew_tolerance = 1e-6                     # |p ao vivo - p reconstruída| acima disso = skew treino/ao vivo
 candle_baseline = "amplitude_hora__sem_peso"   # formato do candle (7c): sazonal, a linha de base mais forte no holdout
+window_lookbacks = 10          # features das previsões reconstruídas: só desde (treinado_ate - 10 x live.features_lookback
+                               # candles), não desde o início da bronze (BTC: 3,6 GB de pico antes); aprovado em 2026-12-11
 
 [retrain]
 # Retreino mensal (scripts\retrain.bat): mini walk-forward da receita do champion + nova versão challenger

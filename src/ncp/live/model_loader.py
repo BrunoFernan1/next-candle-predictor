@@ -7,7 +7,11 @@
 Também carrega o champion do formato do candle (modelo registrado `live.candle_model`; o alvo vem do próprio
 modelo), com cópia local própria em <model_cache_dir>/<nome do modelo>/. Sem ele, o app de direção continua
 normalmente. Versões com aprovação parcial no holdout só expõem as saídas aprovadas (`approved_outputs`).
+
+Os modelos abrem sem a checagem de dependências do MLflow (ver `requirement_warnings`) e com no máximo
+`live.model_threads` threads por previsão (`limit_threads`), para o app não ocupar todos os núcleos da máquina.
 """
+import importlib.metadata
 import json
 import os
 import shutil
@@ -18,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import mlflow
+import numpy as np
 import pandas as pd
 from mlflow import MlflowClient
 
@@ -40,6 +45,7 @@ class LiveModel:
     recipe: str | None = None                    # ex.: "random_forest__sem_peso" ou "rede__lstm_L10_h64"
     reference: dict | None = None                # métricas fora da amostra da versão (holdout ou retreino)
     tags: dict = field(default_factory=dict)
+    path: str | None = None                      # pasta da cópia local (cache das linhas de base do Desempenho)
 
     def predict_all(self, features: pd.DataFrame) -> pd.DataFrame:
         """prob_up_<n> para cada linha com histórico suficiente (índice = o das linhas de entrada)."""
@@ -81,6 +87,7 @@ class LiveCandleModel:
     recipe: str | None = None
     reference: dict | None = None                # métricas fora da amostra da versão (holdout ou retreino)
     tags: dict = field(default_factory=dict)
+    path: str | None = None
 
     @property
     def approved_outputs(self) -> list[str]:
@@ -102,6 +109,62 @@ class LiveCandleModel:
 
         out = self.predict_all(features).iloc[-1]
         return {o: [float(out[shape_column(o, q)]) for q in self.quantiles] for o in self.outputs}
+
+
+def requirement_warnings(model_dir) -> list[str]:
+    """Pacotes do requirements.txt do modelo com versão diferente da instalada (aviso no app). Substitui a checagem do
+    MLflow ao abrir o modelo, que varre os ~33 mil arquivos dos pacotes instalados (5 a 11 s no 1º modelo, medido em
+    2026-12-11)."""
+    try:
+        lines = (Path(model_dir) / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    diffs = []
+    for line in lines:
+        req = line.split("#")[0].split(";")[0].strip()
+        if "==" not in req:
+            continue
+        name, _, wanted = req.partition("==")
+        name, wanted = name.split("[")[0].strip(), wanted.strip()
+        try:
+            have = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            have = None
+        if have != wanted:
+            diffs.append(f"{name} {wanted} no treino x {have or 'não instalado'} aqui")
+    return [f"Versões de pacotes diferentes das do treino: {'; '.join(diffs)}."] if diffs else []
+
+
+def limit_threads(obj, n: int, _seen: set | None = None) -> int:
+    """n_jobs = n em todo estimador (scikit-learn, LightGBM) dentro do modelo; devolve quantos mudaram. As previsões não
+    mudam com o número de threads (só a velocidade)."""
+    seen = set() if _seen is None else _seen
+    if id(obj) in seen or obj is None or isinstance(obj, (str, bytes, int, float, bool, np.ndarray, pd.DataFrame,
+                                                          pd.Series)):
+        return 0
+    seen.add(id(obj))
+    get_params = getattr(obj, "get_params", None)
+    if callable(get_params):
+        try:
+            if "n_jobs" in get_params(deep=False):
+                obj.set_params(n_jobs=n)
+                return 1                         # não desce nas árvores de um estimador já limitado
+        except Exception:
+            pass
+    if isinstance(obj, dict):
+        children = list(obj.values())
+    elif isinstance(obj, (list, tuple)):
+        children = list(obj)
+    else:
+        children = list(getattr(obj, "__dict__", {}).values())
+    return sum(limit_threads(c, n, seen) for c in children)
+
+
+def open_pyfunc(path: str):
+    """pyfunc do MLflow sem a checagem de dependências (ver requirement_warnings) e com threads limitadas."""
+    pyfunc = mlflow.pyfunc.load_model(path, suppress_warnings=True)
+    limit_threads(pyfunc.unwrap_python_model(), int(get_settings()["live"].get("model_threads", 2)))
+    return pyfunc
 
 
 def cache_dir() -> Path:
@@ -198,8 +261,9 @@ def load_champion(online: bool | None = None) -> LiveModel:
         raise RuntimeError("Nenhum modelo disponível: MLflow desligado e sem cópia local. "
                            "Rode scripts\\start_mlflow.bat e reinicie o app.")
 
-    pyfunc = mlflow.pyfunc.load_model(meta["path"])
+    pyfunc = open_pyfunc(meta["path"])
     inner = pyfunc.unwrap_python_model()
+    warnings += requirement_warnings(meta["path"])
     proven = meta["tags"].get("vence_todas_linhas_de_base", "False") == "True"
     return LiveModel(
         pyfunc=pyfunc, version=meta["version"], proven_edge=proven,
@@ -207,7 +271,7 @@ def load_champion(online: bool | None = None) -> LiveModel:
         feature_columns=list(inner.feature_columns),
         thresholds={int(n): {float(b): float(t) for b, t in d.items()} for n, d in inner.coverage_thresholds.items()},
         source=source, warnings=warnings, sequence_length=int(getattr(inner, "sequence_length", 1)),
-        recipe=meta.get("recipe"), reference=meta.get("reference"), tags=meta["tags"],
+        recipe=meta.get("recipe"), reference=meta.get("reference"), tags=meta["tags"], path=meta["path"],
     )
 
 
@@ -235,15 +299,16 @@ def load_candle_model(online: bool | None = None) -> tuple[LiveCandleModel | Non
             warnings.append("MLflow indisponível: usando a cópia local do modelo do formato do candle.")
         if meta is None:
             return None, f"Sem cópia local de {name}: ligue o MLflow e reinicie o app."
-        pyfunc = mlflow.pyfunc.load_model(meta["path"])
+        pyfunc = open_pyfunc(meta["path"])
         inner = pyfunc.unwrap_python_model()
+        warnings += requirement_warnings(meta["path"])
         return LiveCandleModel(
             pyfunc=pyfunc, version=meta["version"],
             proven_edge=meta["tags"].get("vence_todas_linhas_de_base", "False") == "True",
             trained_until=meta["tags"].get("treinado_ate", "?"), feature_columns=list(inner.feature_columns),
             target=inner.target_name, outputs=list(inner.models_by_output), quantiles=list(inner.quantiles),
             source=source, warnings=warnings, recipe=meta.get("recipe"), reference=meta.get("reference"),
-            tags=meta["tags"]), None
+            tags=meta["tags"], path=meta["path"]), None
     except Exception as e:
         return None, f"Modelo do formato do candle indisponível: {e}"
 

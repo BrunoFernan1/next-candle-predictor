@@ -6,6 +6,8 @@ import sqlalchemy
 
 from ncp.config import get_settings, sqlite_url
 
+DT_FORMAT = "%Y-%m-%d %H:%M:%S"   # formato do datetime gravado na bronze
+
 
 def bronze_table(symbol: str, timeframe: str) -> str:
     return f"bronze_{symbol.lower()}_{timeframe.lower()}"
@@ -38,6 +40,10 @@ def ensure_table(engine: sqlalchemy.Engine, table: str) -> None:
     )"""
     with engine.begin() as con:
         con.execute(sqlalchemy.text(ddl))
+        # índice só por datetime (2026-12-11): as consultas filtram e ordenam por datetime sem symbol/timeframe e, só com
+        # a chave primária, varriam a tabela inteira (BTCUSD M5: 1,8 s nas features ao vivo, 2,2 s nos 500 candles do
+        # gráfico; o índice ocupa ~30 MB no BTC)
+        con.execute(sqlalchemy.text(f"CREATE INDEX IF NOT EXISTS ix_{table}_datetime ON {table} (datetime)"))
 
 
 def last_datetime(engine: sqlalchemy.Engine, table: str) -> pd.Timestamp | None:
@@ -72,5 +78,33 @@ def upsert(engine: sqlalchemy.Engine, table: str, df: pd.DataFrame, symbol: str,
 
 def read_bronze(engine: sqlalchemy.Engine, table: str) -> pd.DataFrame:
     df = pd.read_sql(f"SELECT * FROM {table} ORDER BY datetime", engine)
+    df["datetime"] = pd.to_datetime(df["datetime"])
+    return df
+
+
+def _neighbor(con, table: str, ts: pd.Timestamp, k: int, before: bool):
+    """datetime do k-ésimo candle antes (ou depois) de `ts`; None se não houver tantos."""
+    op, order = ("<", "DESC") if before else (">", "ASC")
+    return con.execute(sqlalchemy.text(f"SELECT datetime FROM {table} WHERE datetime {op} :ts ORDER BY datetime {order} "
+                                       "LIMIT 1 OFFSET :k"), {"ts": ts.strftime(DT_FORMAT), "k": k - 1}).scalar()
+
+
+def read_bronze_range(engine: sqlalchemy.Engine, table: str, start: pd.Timestamp | None = None,
+                      end: pd.Timestamp | None = None, before: int = 0, after: int = 0) -> pd.DataFrame:
+    """Como read_bronze, mas só os candles de `start` a `end` (inclusive; None = sem limite), mais os `before` candles
+    anteriores a `start` e os `after` posteriores a `end`. Lê só o trecho (a bronze inteira do BTCUSD M5 custava 7,6 s
+    e +711 MB, medido em 2026-12-11)."""
+    lower = upper = None
+    with engine.connect() as con:      # com menos de `before`/`after` candles além do limite: sem limite desse lado
+        if start is not None:
+            start = pd.Timestamp(start)
+            lower = _neighbor(con, table, start, before, True) if before else start.strftime(DT_FORMAT)
+        if end is not None:
+            end = pd.Timestamp(end)
+            upper = _neighbor(con, table, end, after, False) if after else end.strftime(DT_FORMAT)
+    conds = [c for c, v in (("datetime >= :lower", lower), ("datetime <= :upper", upper)) if v is not None]
+    where = f" WHERE {' AND '.join(conds)}" if conds else ""
+    df = pd.read_sql(sqlalchemy.text(f"SELECT * FROM {table}{where} ORDER BY datetime"), engine,
+                     params={"lower": lower, "upper": upper})
     df["datetime"] = pd.to_datetime(df["datetime"])
     return df

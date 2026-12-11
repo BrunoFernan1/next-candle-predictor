@@ -330,7 +330,19 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   0,5 s antes do /health) e o fechamento da sexta lê só as sextas da bronze (`friday_close_of_table`). Início medido em
   2026-12-11 com o MLflow desligado: antes ~34 s (soma das etapas: 4 checagens do MLflow x ~4,2 s, bronze inteira do
   BTC 5,7 s) + 3,5 s da checagem em PowerShell do open_app.bat; depois 13,7 a 14,4 s até o /api/meta (de ponta a ponta, 2 vezes, sem o laço do MT5; restam
-  as bibliotecas ~6 s e o 1º modelo de direção ~6 s) + 0,7 s da checagem do open_app.bat. MLflow é
+  as bibliotecas ~6 s e o 1º modelo de direção ~6 s) + 0,7 s da checagem do open_app.bat.
+  Recursos (branch `otimizacao-recursos`, 2026-12-11; máquina i5-10210U, 8 CPUs lógicas, 7,8 GB com ~1,5 GB livres):
+  modelos abertos sem a checagem de dependências do MLflow (`suppress_warnings`; ela varria ~33 mil arquivos: 5–11 s
+  no 1º modelo) e com `requirement_warnings` (versões do requirements.txt do modelo x instaladas, aviso no app);
+  `live.model_threads` = 2 threads por previsão (RF tinha n_jobs=-2 = 7, LightGBM todas; previsões iguais);
+  processo com prioridade "abaixo do normal" (`ncp.live.startup.lower_priority`); performance/shape_performance só
+  importados quando a guia pede. A/B nas mesmas condições: início 15,4–15,8 s -> 10,4–10,7 s (o resto é importar
+  pandas/mlflow/sklearn/LightGBM). Bronze com índice `ix_<tabela>_datetime` (criado no `bronze.ensure_table`; +25 MB
+  no banco): sem ele toda consulta por datetime varria a tabela (BTC: 1,8 s nas features ao vivo, 2,2 s nos 500
+  candles do gráfico; com ele, milissegundos). Ciclo de candle fechado: a resolução lê só o trecho desde a previsão
+  pendente mais antiga (`LiveFeed.resolve_pending`, `bronze.read_bronze_range`) e o fechamento da sexta é recalculado
+  1x por dia; antes a bronze inteira a cada candle custava no BTC ~14 s de CPU e +656 MB a cada 5 min (amostragem do
+  app real), agora ~0,7 s no ciclo todo. MLflow é
   opcional: o app usa a cópia local do champion em `data/live_model/` (baixada quando o
   MLflow está ligado; troca de champion vale ao reiniciar o app). Previsões ao vivo vão para
   `predictions_ger40_h1` (uma por candle/versão; nunca retroativas: candle fechado detectado mais de
@@ -345,7 +357,14 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   `performance.baseline` treinada só até `treinado_ate`; diferença com bootstrap por semana; faixas com
   os limiares FIXOS do treino; checagem de skew (ao vivo × recalculada, tolerância
   `performance.skew_tolerance`). Referência (holdout ou retreino) vem do `meta.json` da cópia local,
-  renovado sempre que o app sobe com o MLflow ligado.
+  renovado sempre que o app sobe com o MLflow ligado. Desde 2026-12-11 as features das previsões reconstruídas saem
+  só do trecho desde `performance.window_lookbacks` (=10) x `live.features_lookback` candles antes de `treinado_ate`
+  (`oos_data`) e a linha de base é treinada UMA vez por versão (`baseline_data`, só o conjunto base se ela for
+  ingênua) e guardada em `<cópia local>/linhas_de_base/` (`cached_baselines`, chave conferida ao ler). BTC: direção
+  17,8 s e +2,1 GB -> 0,9 s; formato 32,6 s e +3,6 GB -> 1,2 s (refeitos a cada candle com a guia aberta); 1ª abertura
+  por versão 13 s / 23 s (picos ~1,5–1,7 GB). Relatórios iguais aos de antes nos 2 instrumentos (dados cortados em
+  2026-12-11 16:00): nenhuma contagem, p-valor, acerto ou veredito mudou; floats até 1,7e-12 relativo (médias móveis
+  do pandas acumulam a soma desde o início da leitura; RF em 2 threads soma em outra ordem).
 - Retreino mensal (MT5 aberto + MLflow): `scripts\retrain.bat` → atualiza a bronze, lê a receita do
   champion (tag `receita`; versões antigas: tags da run do holdout), mini walk-forward dos últimos
   `retrain.folds` (=24) meses completos contra `retrain.baseline_rivals` (experimento `ger40_h1_retreino`),
