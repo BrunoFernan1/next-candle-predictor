@@ -91,7 +91,6 @@ def test_compute_reports_both_sources_and_skew(engine, data):
     assert {"logloss", "auc", "brier", "acerto"} <= set(h1["modelo"])
     assert [c["cobertura"] for c in h1["cobertura"]] == [0.1, 0.2, 0.3]
     assert h1["semanas"] == 2
-    assert set(r["fontes"]["reconstruido"]["evolucao"]) == {"1", "2", "3"}
     assert r["fontes"]["registrado"]["horizontes"]["1"]["n"] <= 5
 
 

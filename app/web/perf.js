@@ -1,19 +1,13 @@
-/* Guia Desempenho — métricas do champion fora da amostra (somente leitura). */
+/* Guia Desempenho — direção: carrega o relatório, entrega ao cartão da nota (score.js) e desenha os detalhes técnicos. */
 (() => {
   "use strict";
-  const LWC = window.LightweightCharts;
   const $ = (id) => document.getElementById(id);
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   const C = { surface: css("--surface"), muted: css("--muted"), grid: css("--grid"), axis: css("--axis"),
     text: css("--text-secondary"), h: { 1: css("--h1"), 2: css("--h2"), 3: css("--h3") } };
   const HLABEL = { 1: "+1 candle", 2: "+2 candles", 3: "+3 candles" };
 
-  const num = (v, d) => (v === null || v === undefined ? "—" : v.toLocaleString("pt-BR", { minimumFractionDigits: d, maximumFractionDigits: d }));
-  const signed = (v, d) => (v === null || v === undefined ? "—" : `${v > 0 ? "+" : v < 0 ? "−" : ""}${num(Math.abs(v), d)}`);
-  const pct = (v, d = 1) => (v === null || v === undefined ? "—" : `${num(v * 100, d)}%`);
-  const int = (v) => (v === null || v === undefined ? "—" : v.toLocaleString("pt-BR"));
-  const pad = (n) => String(n).padStart(2, "0");
-  const dt = (s) => { if (!s) return "—"; const [d, t] = s.split(" "); const [Y, M, D] = d.split("-"); return `${D}/${M}/${Y}${t ? " " + t.slice(0, 5) : ""}`; };
+  const { num, signed, pct, int, dt } = window.NCP.fmt;
   const status = (cls, icon, text, title = "") => `<span class="status ${cls}" title="${title}"><span class="ic">${icon}</span>${text}</span>`;
   const hname = (n) => `<span class="hname"><span class="swatch" style="background:${C.h[n]}"></span>${HLABEL[n] ?? "+" + n}</span>`;
 
@@ -26,7 +20,7 @@
     return `${names[head] ?? head} · ${weight}`;
   }
 
-  const state = { source: "reconstruido", report: null, stale: true, loading: false, evo: null, evoSeries: {} };
+  const state = { source: "reconstruido", report: null, stale: true, loading: false };
 
   // ------------------------------------------------------------------ abas
   const tabs = [...document.querySelectorAll(".tab[data-view]")];
@@ -34,15 +28,17 @@
   tabs.forEach((tab) => tab.addEventListener("click", () => {
     tabs.forEach((t) => { const on = t === tab; t.classList.toggle("active", on); t.setAttribute("aria-selected", on); $(t.dataset.view).hidden = !on; });
     if (perfVisible() && state.stale) load();
-    if (perfVisible() && state.report) renderEvolution();   // o gráfico precisa estar visível para medir o tamanho
     history.replaceState(null, "", location.pathname + location.search + (perfVisible() ? "#desempenho" : ""));
   }));
   if (location.hash === "#desempenho") tabs.find((t) => t.dataset.view === "view-perf")?.click();
   document.querySelectorAll(".seg-btn[data-source]").forEach((b) => b.addEventListener("click", () => {
     state.source = b.dataset.source;
     document.querySelectorAll(".seg-btn[data-source]").forEach((x) => { const on = x === b; x.classList.toggle("active", on); x.setAttribute("aria-checked", on); });
-    render();
+    renderDetails();
   }));
+  const detailsOpen = () => $("perf-more").open;
+  window.addEventListener("ncp:perf-direction", () => renderDetails());      // voltou para a direção no seletor "Modelo"
+  $("perf-more").addEventListener("toggle", () => renderDetails());   // fechado: nada é desenhado
 
   // ------------------------------------------------------------------ dados
   let timer = null;
@@ -57,19 +53,19 @@
     state.loading = true;
     $("perf-body").classList.add("loading");   // mantém o conteúdo anterior durante a atualização
     $("perf-updated").textContent = "calculando…";
+    window.NCP.score.loading($("score-dir"), "Direção");
     try {
       const inst = new URLSearchParams(location.search).get("instrumento");
       const r = await fetch(`/api/performance${inst ? `?instrumento=${encodeURIComponent(inst)}` : ""}`).then((x) => x.json());
-      if (!r.ok) throw new Error(r.error || "erro ao calcular");
+      if (!r.ok) throw Object.assign(new Error(r.error || "erro ao calcular"), { disabled: r.disabled });
       state.report = r;
       state.stale = false;
-      $("perf-error").hidden = true;
       $("perf-body").hidden = false;
       render();
     } catch (e) {
-      $("perf-error").hidden = false;
-      $("perf-error").innerHTML = `<div>Não foi possível calcular o desempenho: ${e.message}</div>`;
-      if (!state.report) $("perf-body").hidden = true;
+      window.NCP.score.failed($("score-dir"), "Direção", e.message, e.disabled);
+      state.report = null;
+      $("perf-body").hidden = true;
       $("perf-updated").textContent = "";
     } finally {
       state.loading = false;
@@ -82,14 +78,16 @@
   const horizons = () => Object.keys(state.report.fontes.reconstruido.horizontes).map(Number);
 
   function render() {
+    window.NCP.score.direction($("score-dir"), state.report);
+    renderDetails();
+  }
+  function renderDetails() {
     const r = state.report;
-    if (!r) return;
+    if (!r || !detailsOpen()) return;
     const counts = r.previsoes;
     $("perf-updated").textContent = `dados até ${dt(r.dados_ate)} · ${int(counts.reconstruido)} previsões reconstruídas · ${int(counts.registrado)} registradas ao vivo`;
-    renderVerdict(r);
     renderSummary(r);
     renderMetrics(r);
-    renderEvolution();
     renderCalibration();
     renderCoverage(r);
   }
@@ -114,49 +112,6 @@
       ["Referência", ref ? ref.origem : "indisponível<small>ligue o MLflow e reinicie o app</small>"],
       ["Run do modelo", link],
     ].map(([k, v, hint]) => `<div><dt${hint ? ` title="${hint}"` : ""}>${k}</dt><dd>${v}</dd></div>`).join("");
-  }
-
-  // ------------------------------------------------------------------ veredito: contra a linha de base e acerto x breakeven
-  const item = (cls, icon, label, text) => `<span class="v-item ${cls}"><span class="ic">${icon}</span>${label} <small>${text}</small></span>`;
-  function renderVerdict(r) {
-    const hs = src().horizontes, ns = horizons(), el = $("perf-verdict");
-    const n = ns.reduce((a, k) => a + (hs[k]?.n ?? 0), 0);
-    const where = state.source === "reconstruido" ? "fora da amostra" : "ao vivo";
-    if (!n) {
-      el.className = "card verdict idle";
-      el.innerHTML = `<div class="v-head"><b><span class="ic">–</span>Ainda sem candles com resultado ${where}</b></div>`;
-      return;
-    }
-    const weeks = Math.max(...ns.map((k) => hs[k]?.semanas ?? 0));
-    const vsBase = ns.map((k) => {
-      const d = hs[k]?.diferenca;
-      if (!hs[k]?.n || !d) return ["idle", item("idle", "–", `+${k}`, "sem resultados")];
-      if (d.p_valor === null) return ["noci", item("idle", "–", `+${k}`, "sem intervalo ainda")];
-      if (d.significativo_melhor) return ["good", item("good", "✓", `+${k}`, "melhor")];
-      if (d.significativo_pior) return ["bad", item("bad", "✗", `+${k}`, "pior")];
-      return ["idle", item("idle", "–", `+${k}`, "sem diferença")];
-    });
-    const covs = ns.flatMap((k) => hs[k]?.cobertura ?? []);
-    const band = covs.length ? Math.min(...covs.map((c) => c.cobertura)) : null;
-    const util = ns.map((k) => {
-      const c = (hs[k]?.cobertura ?? []).find((x) => Math.abs(x.cobertura - band) < 1e-9);
-      if (!c?.n) return ["idle", item("idle", "–", `+${k}`, "sem sinais")];
-      const ok = c.taxa_acerto > c.breakeven;
-      return [ok ? "good" : "bad", item(ok ? "good" : "bad", ok ? "✓" : "✗", `+${k}`, `${pct(c.taxa_acerto)} x ${pct(c.breakeven)}`)];
-    });
-    const count = (list, cls) => list.filter(([c]) => c === cls).length;
-    const better = count(vsBase, "good"), worse = count(vsBase, "bad"), useful = count(util, "good"), all = ns.length;
-    const list = (xs, cls) => ns.filter((_, i) => xs[i][0] === cls).map((k) => `+${k}`).join(", ");
-    const [cls, icon, head] = count(vsBase, "noci") === all ? ["idle", "–", "Poucas semanas para comparar com a linha de base (o intervalo precisa de 2 ou mais)"]
-      : worse ? ["bad", "✗", `Pior que a linha de base em ${list(vsBase, "bad")}`]
-      : better === all && useful === all ? ["good", "✓", "Vence a linha de base e o acerto supera o breakeven nos horizontes"]
-        : better === all ? ["warn", "⚠", `Vence a linha de base, mas o acerto não cobre o spread${useful ? ` em ${all - useful} de ${all}` : ""}`]
-          : better ? ["warn", "⚠", `Melhor que a linha de base só em ${list(vsBase, "good")}`]
-            : ["warn", "⚠", "Sem vantagem significativa sobre a linha de base"];
-    el.className = `card verdict ${cls}`;
-    el.innerHTML = `<div class="v-head"><b><span class="ic">${icon}</span>${head}</b><span>${where} · ${int(n)} avaliações · ${weeks} semana${weeks === 1 ? "" : "s"}</span></div>
-      <div class="v-label">Contra a linha de base (log-loss)</div><div class="v-items">${vsBase.map((x) => x[1]).join("")}</div>
-      <div class="v-label">Acerto x breakeven${band === null ? "" : ` · ${pct(band, 0)} mais confiantes`}</div><div class="v-items">${util.map((x) => x[1]).join("")}</div>`;
   }
 
   function verdict(d, weeks) {
@@ -189,61 +144,6 @@
         <td>${verdict(d, h.semanas)}</td><td>${num(m.auc, 3)}</td><td>${num(m.brier, 4)}</td><td>${pct(m.acerto)}</td>
         <td class="sub">${num(rm, 5)} · ${num(rb, 5)}</td></tr>`;
     }).join("") + "</tbody>";
-  }
-
-  // ------------------------------------------------------------------ evolução (Lightweight Charts)
-  const weekLabel = (t) => (typeof t === "string" ? dt(t)
-    : typeof t === "object" ? `${pad(t.day)}/${pad(t.month)}/${t.year}` : dt(new Date(t * 1000).toISOString().slice(0, 10)));
-  function ensureEvoChart() {
-    if (state.evo) return;
-    state.evo = LWC.createChart($("evo-chart"), {
-      autoSize: true,
-      layout: { background: { type: "solid", color: C.surface }, textColor: C.muted, fontFamily: "system-ui, -apple-system, 'Segoe UI', sans-serif", fontSize: 12, attributionLogo: true },
-      grid: { vertLines: { visible: false }, horzLines: { color: C.grid } },
-      rightPriceScale: { borderColor: C.axis },
-      timeScale: { borderColor: C.axis },
-      crosshair: { mode: LWC.CrosshairMode.Magnet, vertLine: { color: C.axis, labelBackgroundColor: "#383835" }, horzLine: { color: C.axis, labelBackgroundColor: "#383835" } },
-      localization: { locale: "pt-BR", priceFormatter: (p) => signed(p, 4) },
-      handleScroll: false, handleScale: false,
-    });
-    for (const n of [1, 2, 3]) {
-      state.evoSeries[n] = state.evo.addSeries(LWC.LineSeries, { color: C.h[n], lineWidth: 2, title: `+${n}`, priceLineVisible: false,
-        crosshairMarkerRadius: 4, crosshairMarkerBorderColor: C.surface, crosshairMarkerBorderWidth: 2,
-        autoscaleInfoProvider: (orig) => {   // o zero (empate com a linha de base) sempre visível
-          const r = orig();
-          return r && { ...r, priceRange: { minValue: Math.min(0, r.priceRange.minValue), maxValue: Math.max(0, r.priceRange.maxValue) } };
-        } });
-    }
-    state.evoSeries[1].createPriceLine({ price: 0, color: C.axis, lineWidth: 1, lineStyle: LWC.LineStyle.Solid, axisLabelVisible: false });
-    window.NCP.crosshairTip(state.evo, $("evo-chart"), $("evo-tip"), (param) => {
-      const rows = horizons().map((n) => [n, param.seriesData.get(state.evoSeries[n])?.value]).filter(([, v]) => v !== undefined);
-      return rows.length ? `<div class="tip-head">Semana de ${weekLabel(param.time)}</div>` + rows.map(([n, v]) =>
-        `<div class="tip-row"><span class="tip-line" style="background:${C.h[n]}"></span><b>${signed(v, 5)}</b> ${HLABEL[n]}</div>`).join("") : null;
-    });
-  }
-
-  function renderEvolution() {
-    const evo = src().evolucao;
-    const any = horizons().some((n) => (evo[n] ?? []).length);
-    $("evo-empty").hidden = any;
-    $("evo-chart").hidden = !any;
-    if (!any) {
-      $("evo-empty").innerHTML = "<div>Sem semanas avaliadas ainda.</div>";
-      $("evo-table").innerHTML = "";
-      return;
-    }
-    if (!perfVisible()) return;
-    ensureEvoChart();
-    for (const n of [1, 2, 3]) {
-      const pts = evo[n] ?? [];
-      state.evoSeries[n].applyOptions({ pointMarkersVisible: pts.length < 3 });   // 1–2 semanas: mostra os pontos
-      state.evoSeries[n].setData(pts.map((p) => ({ time: p.time, value: p.value })));
-    }
-    state.evo.timeScale().fitContent();
-    const weeks = [...new Set(horizons().flatMap((n) => (evo[n] ?? []).map((p) => p.time)))].sort();
-    const val = (n, w) => (evo[n] ?? []).find((p) => p.time === w)?.value;
-    $("evo-table").innerHTML = `<thead><tr><th>Semana (início)</th>${horizons().map((n) => `<th>${HLABEL[n]}</th>`).join("")}</tr></thead><tbody>` +
-      weeks.map((w) => `<tr><td>${dt(w)}</td>${horizons().map((n) => `<td>${signed(val(n, w), 5)}</td>`).join("")}</tr>`).join("") + "</tbody>";
   }
 
   // ------------------------------------------------------------------ calibração (SVG)
@@ -311,20 +211,24 @@
   }
 
   // ------------------------------------------------------------------ faixas de cobertura
+  function paysSpread(c) {     // pelo intervalo: um acerto acima do breakeven com poucos sinais pode ser sorte
+    if (c.ic95_inf_liquido == null) return "—";
+    return c.ic95_inf_liquido > 0 ? status("good", "✓", "sim") : c.ic95_sup_liquido < 0 ? status("bad", "✗", "não") : status("idle", "–", "sem certeza");
+  }
   function renderCoverage(r) {
     const hs = src().horizontes;
     const ref = r.referencia?.cobertura ?? [];
     const head = `<thead><tr><th>Horizonte</th><th title="fração das previsões mais confiantes">Faixa</th><th>Limiar</th><th>Sinais</th><th>Cobertura</th><th>Acerto</th>
-      <th>Breakeven</th><th>Pts líq. médio</th><th>Pts líq. total</th><th title="${r.referencia?.origem ?? ""}">Referência: acerto · pts médio</th></tr></thead>`;
+      <th>Breakeven</th><th>Pts líq. médio [IC 95%]</th><th>Paga o spread</th><th>Pts líq. total</th><th title="${r.referencia?.origem ?? ""}">Referência: acerto · pts médio</th></tr></thead>`;
     const rows = horizons().map((n) => {
       const cov = hs[n]?.cobertura;
-      if (!cov) return `<tr class="group"><td>${hname(n)}</td><td colspan="9" class="sub">sem resultados ainda</td></tr>`;
+      if (!cov) return `<tr class="group"><td>${hname(n)}</td><td colspan="10" class="sub">sem resultados ainda</td></tr>`;
       return cov.map((c, i) => {
         const rf = ref.find((x) => x.horizonte === n && Math.abs(x.cobertura - c.cobertura) < 1e-9);
         return `<tr class="${i === 0 ? "group" : ""}"><td>${i === 0 ? hname(n) : ""}</td><td>${pct(c.cobertura, 0)}</td>
           <td class="sub">≥ ${pct(c.p_minimo_alta)} ou ≤ ${pct(c.p_maximo_baixa)}</td><td>${int(c.n)}</td><td>${pct(c.cobertura_realizada)}</td>
           <td>${c.n ? pct(c.taxa_acerto) : "—"}</td><td>${c.n ? pct(c.breakeven) : "—"}</td>
-          <td>${c.n ? signed(c.pontos_liquidos_medio, 2) : "—"}</td><td>${c.n ? signed(c.pontos_liquidos_total, 2) : "—"}</td>
+          <td>${c.n ? signed(c.pontos_liquidos_medio, 2) : "—"}${c.ic95_inf_liquido == null ? "" : `<span class="ci">[${signed(c.ic95_inf_liquido, 1)}; ${signed(c.ic95_sup_liquido, 1)}]</span>`}</td><td>${paysSpread(c)}</td><td>${c.n ? signed(c.pontos_liquidos_total, 2) : "—"}</td>
           <td class="sub">${rf ? `${pct(rf.taxa_acerto)} · ${signed(rf.pontos_liquidos_medio, 2)}` : "—"}</td></tr>`;
       }).join("");
     }).join("");

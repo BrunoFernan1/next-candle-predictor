@@ -360,7 +360,7 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   UM indicador de status ("Ao vivo", "Mercado fechado", "MT5 desconectado",
   "Modelo indisponível"; detalhes, versões e avisos ao clicar) e o relógio. Gráfico SEM volume e sem textos acima ou
   abaixo da área plotada: detalhes do candle numa caixa flutuante sob o cursor (`NCP.crosshairTip` em
-  `app/web/common.js`, também nos gráficos de Evolução do Desempenho) e as camadas (setas de direção, faixas do formato,
+  `app/web/common.js`) e as camadas (setas de direção, faixas do formato,
   estrutura) num menu "Camadas" com a legenda (localStorage `ncp.dir`, `ncp.shape`, `ncp.struct`); setas de direção
   sem texto (cor = resultado). Painel à direita (380 px), sem rolar a página (compacto em telas com até 860 px de altura):
   faixa "agora" (próximo fechamento com contagem regressiva; em falha, o motivo, que só aparece ali), UM bloco "Previsão"
@@ -392,9 +392,9 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   direto usa `cmd /K` e a janela ficava aberta depois do app (uma a mais a cada reinício; 2026-12-11) -> `cmd /c` +
   `exit` no fim do open_app.bat. O Windows desta máquina abre o cmd no Windows Terminal; com `/min` a janela nova é a
   do console clássico, minimizada (conferido). Testado com um servidor de testes: o antigo terminou 0,3–0,7 s depois
-  do pedido e a página voltou sozinha. Desempenho: resumo no topo de cada modelo
-  (contra a linha de base + acerto x breakeven / dentro da faixa), sem legendas acima dos gráficos (rótulos nas pontas;
-  Calibração com rótulos na margem direita) e "Modelo em uso" no fim. `tests/test_web.py` confere que todo id usado
+  do pedido e a página voltou sozinha. Desempenho: nota de cada modelo no
+  topo (ver "Guia Desempenho"); nos detalhes, "Modelo em uso" primeiro e Calibração sem legenda (rótulos na margem
+  direita). `tests/test_web.py` confere que todo id usado
   pelos scripts existe na página. Página e /static com `Cache-Control: no-cache` e cada arquivo da página com
   `?v=<data do arquivo>` (`ncp.live.server.versioned_page`): antes, depois de uma atualização, o F5 trazia a página nova
   com o app.js velho do cache do navegador (gráfico vazio e "Conectando…"). Erro de script antes de a página terminar de
@@ -422,6 +422,26 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   por versão 13 s / 23 s (picos ~1,5–1,7 GB). Relatórios iguais aos de antes nos 2 instrumentos (dados cortados em
   2026-12-11 16:00): nenhuma contagem, p-valor, acerto ou veredito mudou; floats até 1,7e-12 relativo (médias móveis
   do pandas acumulam a soma desde o início da leitura; RF em 2 threads soma em outra ordem).
+  Nota dos modelos (branch `ux-desempenho`, 2026-12-12, pedido do usuário: tela clara para quem não é cientista de dados;
+  regras aprovadas por ele): a guia abre com um cartão por modelo (Direção | "Faixas de preço" = formato do candle), sem
+  seletor e sem rolar em 1366x768: nota (Indo bem / Atenção / Indo mal) + o que fazer, 2 perguntas Sim/Não com barras dos
+  3 candles contra a referência (barra = modelo, traço = referência) e "Semana a semana" (colunas de cada semana ISOLADA,
+  até 12; altura de 150 a 280 px conforme a tela, para não parecerem achatadas). Todo o resto (modelo em uso, métricas,
+  calibração, faixas e o filtro reconstruído/ao vivo) fica em "Detalhes técnicos", sempre fechado ao abrir; "Modelo em uso"
+  vem primeiro, acima do filtro de candle, e o gráfico "Evolução da diferença" (acumulada) foi removido junto com o campo
+  `evolucao` da API (2026-12-12, pedido do usuário). Sem jargão no cartão (`tests/test_web.py` confere). Regras no servidor (`ncp.live.scorecard`, campo `nota` dos
+  dois relatórios; textos em `app/web/score.js`): linha "sim"/"não"/"sem certeza" pelo bootstrap por semanas. Direção:
+  chute = `performance.baseline` (resposta pela LOG-LOSS, o acerto é só ilustração: 47% x 48% pode ser "não") e spread =
+  faixa mais confiante, pelo intervalo dos pontos líquidos (`p_liquido`/`ic95_*_liquido` do `coverage_by_thresholds`;
+  antes, comparar só acerto x breakeven dava ✓ no Ger40 em +2 e +3 com intervalo de cerca de −20 a +20 pontos); pior que o
+  chute em algum candle = mal; vence e paga nos 3 = bem; o resto = atenção. Faixas: dentro da faixa a até
+  `performance.band_tolerance` (=0,05) do ideal e erro menor que o do método simples (`performance.candle_baseline`) na
+  MÉDIA das saídas mostradas de cada candle, sem nenhuma saída significativamente pior (critério da média; antes a tela
+  exigia as 9 saídas). A nota vale pelo uso com `performance.verdict_min_weeks` (=4) semanas depois do treino; antes disso,
+  a dos testes da versão (holdout/retreino, "Bem nos testes"; o acerto geral dos testes só existe nas versões treinadas
+  desde 2026-12-12, `acerto_n*` no `evaluate`). Rodapé avisa "Já dá para retreinar" (regra do retrain.bat, em
+  `ncp.training.months`). Em 2026-12-12: Ger40 direção v1 = mal, faixas v3 = bem; BTC direção v2 = atenção, faixas v2 = bem
+  nos testes. Os números que a API já devolvia não mudaram (conferido no Ger40: zero diferenças).
 - Retreino mensal (MT5 aberto + MLflow): `scripts\retrain.bat` → atualiza a bronze, lê a receita do
   champion (tag `receita`; versões antigas: tags da run do holdout), mini walk-forward dos últimos
   `retrain.folds` (=24) meses completos contra `retrain.baseline_rivals` (experimento `ger40_h1_retreino`),

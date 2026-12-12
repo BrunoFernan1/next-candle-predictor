@@ -16,7 +16,7 @@ from ncp.config import get_settings
 from ncp.data import bronze
 from ncp.features.build import groups_of
 from ncp.features.target import output_label, target_column, target_spec
-from ncp.live import candle_predictions
+from ncp.live import candle_predictions, scorecard
 from ncp.live.model_loader import LiveCandleModel
 from ncp.live.performance import MIN_WEEKS, NAIVE_BASELINES, baseline_data, cached_baselines, clean, oos_data
 from ncp.training.dataset import model_features, purge_candles
@@ -95,20 +95,56 @@ def output_report(g: pd.DataFrame, base_Q: np.ndarray, target, settings) -> dict
     }
 
 
-def evolution(frames: dict, target) -> dict:
-    """Diferença ACUMULADA de pinball (modelo - linha de base) semana a semana, por saída (abaixo de 0 = modelo melhor)."""
-    out = {}
+def approved_losses(frames: dict, target, approved) -> pd.DataFrame:
+    """Uma linha por candle de referência e saída mostrada no app: horizonte, pinball do modelo e do método simples e
+    se o real ficou dentro de cada faixa."""
+    parts = []
     for o, (g, base_Q) in frames.items():
-        if not len(g):
+        if o not in approved or not len(g):
             continue
-        y = g["y"].to_numpy()
-        d = pd.DataFrame({"week": pd.to_datetime(g["datetime"]).dt.to_period("W-SUN").dt.start_time,
-                          "d": pinball(y, g[target.pred_columns].to_numpy(), target.quantiles)
-                          - pinball(y, base_Q, target.quantiles)})
-        weekly = d.groupby("week")["d"].agg(["sum", "size"])
-        cum = weekly["sum"].cumsum() / weekly["size"].cumsum()
-        out[o] = [{"time": w.strftime("%Y-%m-%d"), "value": float(v)} for w, v in cum.items()]
+        y, Q = g["y"].to_numpy(), g[target.pred_columns].to_numpy()
+        parts.append(pd.DataFrame({
+            "datetime": g["datetime"].to_numpy(), "n": int(o.rpartition("_")[2]),
+            "perda": pinball(y, Q, target.quantiles), "perda_base": pinball(y, base_Q, target.quantiles),
+            "dentro": (y >= Q[:, 0]) & (y <= Q[:, -1])}))
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+
+
+def gain(g: pd.DataFrame) -> float:
+    """Quanto o erro (pinball) é menor que o do método simples: 0,08 = 8% menor; negativo = maior."""
+    return float(1 - g["perda"].mean() / g["perda_base"].mean())
+
+
+def candle_reports(losses: pd.DataFrame, reports: dict, horizons, settings) -> dict:
+    """Por candle previsto (t+n), com a média das suas saídas: dentro da faixa, ganho sobre o método simples e o teste
+    por semanas. `saidas_piores` = saídas significativamente piores (critério da média do laboratório)."""
+    rep = settings["report"]
+    alpha, out = rep["significance_level"], {}
+    for n in horizons:
+        g = losses[losses["n"] == n] if len(losses) else losses
+        if not len(g):
+            out[str(n)] = {"n": 0}
+            continue
+        blocks = week_block(g["datetime"])
+        weeks = int(blocks.nunique())
+        d = block_bootstrap_diff(g["perda"], g["perda_base"], blocks, rep["bootstrap_resamples"])
+        p = d["p_valor"] if weeks >= MIN_WEEKS else None
+        out[str(n)] = {
+            "n": int(g["datetime"].nunique()), "semanas": weeks, "dentro": float(g["dentro"].mean()), "ganho": gain(g),
+            "diferenca": {"p_valor": p, "significativo_melhor": p is not None and p < alpha and d["diff_media"] < 0,
+                          "significativo_pior": p is not None and p > 1 - alpha and d["diff_media"] > 0},
+            "saidas_piores": [o for o, r in reports.items()
+                              if int(o.rpartition("_")[2]) == n and r["n"] and r["diferenca"]["significativo_pior"]]}
     return out
+
+
+def weekly(losses: pd.DataFrame) -> list[dict]:
+    """Cada semana ISOLADA, com todas as saídas mostradas: dentro da faixa e ganho sobre o método simples."""
+    if not len(losses):
+        return []
+    weeks = pd.to_datetime(losses["datetime"]).dt.to_period("W-SUN")
+    return [{"semana": w.start_time.strftime("%Y-%m-%d"), "n": int(g["datetime"].nunique()),
+             "dentro": float(g["dentro"].mean()), "ganho": gain(g)} for w, g in losses.groupby(weeks)]
 
 
 def skew_check(rec: pd.DataFrame, reg: pd.DataFrame, columns, tol: float) -> dict:
@@ -169,8 +205,13 @@ def compute(model: LiveCandleModel, engine=None, data: pd.DataFrame | None = Non
             else:
                 base_Q = np.empty((0, len(target.quantiles)))
             frames[o] = (g, base_Q)
+        outputs = {o: output_report(g, base_Q, target, s) for o, (g, base_Q) in frames.items()}
+        losses = approved_losses(frames, target, model.approved_outputs)
+        shown = {o: r for o, r in outputs.items() if o in model.approved_outputs}
         report["fontes"][name] = {
-            "saidas": {o: output_report(g, base_Q, target, s) for o, (g, base_Q) in frames.items()},
-            "evolucao": evolution(frames, target),
+            "saidas": outputs,
+            "candles": candle_reports(losses, shown, sorted({int(o.rpartition("_")[2]) for o in shown}), s),
+            "por_semana": weekly(losses),
         }
-    return clean(report)
+    report = clean(report)
+    return report | {"nota": scorecard.shape_card(report, model.tags, s)}

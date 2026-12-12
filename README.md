@@ -47,13 +47,14 @@ sempre sua, manualmente no MT5.
   - EMA20 e SMA200;
   - marcadores de estrutura de price action (opcionais).
 - **Taxa de acerto** das últimas 20 previsões ao vivo de cada horizonte e um **log** das últimas 10 previsões com o resultado.
-- **Guia Desempenho:** métricas ao vivo contra uma linha de base, com intervalo de confiança por bootstrap. Para a direção:
-  log-loss, calibração e acerto x breakeven nas faixas mais confiantes. Para o formato do candle: pinball e % dentro da
-  faixa.
+- **Guia Desempenho:** diz em linguagem simples se cada modelo está indo bem, com o que fazer com isso. Cada modelo responde
+  a duas perguntas contra uma referência (direção: acerta mais que um chute? paga o spread? faixas de preço: o preço fica
+  dentro da faixa de 80%? erra menos que um método simples?) e mostra a evolução semana a semana. As métricas técnicas
+  (log-loss, pinball, intervalos por bootstrap, calibração, acerto x breakeven) ficam em "Detalhes técnicos".
 - **Vários instrumentos** no mesmo app (ativo + tempo gráfico), cada um com os seus modelos.
 - **Em falha** (MT5 desconectado, modelo indisponível), o app avisa e **não mostra previsão**.
 
-![Guia Desempenho: formato do candle do Ger40 contra a linha de base, saída por saída](docs/images/app-desempenho.png)
+![Guia Desempenho: nota dos modelos do Ger40, direção indo mal e faixas de preço indo bem, contra referências simples](docs/images/app-desempenho.png)
 
 ## Resultados
 

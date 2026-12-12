@@ -72,7 +72,6 @@ def test_reconstructed_metrics_match_manual_pinball(engine, data):
         assert rep["n"] == len(rows) and rep["semanas"] == 2
         assert rep["modelo"]["pinball"] == pytest.approx(pinball(rows[f"target_{o}"], Q, QS).mean())
         assert rep["diferenca"]["ic95_inf"] is not None                      # 2 semanas: intervalo existe
-        assert len(r["fontes"]["reconstruido"]["evolucao"][o]) == 2
 
 
 def test_baseline_uses_only_data_until_cutoff(data):
