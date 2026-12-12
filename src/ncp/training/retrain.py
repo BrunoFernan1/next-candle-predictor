@@ -26,6 +26,7 @@ from tqdm import tqdm
 from ncp.config import add_instrument_argument, get_settings, set_instrument
 from ncp.training.dataset import load_training_data, model_features
 from ncp.training.dl_model import DLConfig, ensemble_proba
+from ncp.training.months import has_new_month, last_complete_month
 from ncp.training.pyfunc_model import DirectionModel, SequenceDirectionModel
 from ncp.training.registry import (DL_PREFIX, RECIPE_TAG, REF_ORIGIN_TAG, REF_PREFIX_TAG, REF_RUN_TAG,
                                    cleanup_report, recipe_of)
@@ -45,15 +46,6 @@ def parse_recipe(recipe: str):
         arch, length, hidden = rest.split("_")
         return DL_PREFIX, DLConfig(arch, int(length.removeprefix("L")), int(hidden.removeprefix("h")))
     return "arvore", (head, scheme_from_name(rest))
-
-
-def last_complete_month(now: pd.Timestamp) -> pd.Period:
-    return now.to_period("M") - 1
-
-
-def has_new_month(trained_until: pd.Timestamp, now: pd.Timestamp) -> bool:
-    """Existe um mês inteiro, já encerrado, depois do último candle de treino do champion?"""
-    return last_complete_month(now).start_time > trained_until
 
 
 def coverage_thresholds(preds: pd.DataFrame, bands) -> dict:

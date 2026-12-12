@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from ncp.live.server import WEB_DIR, create_app
 from tests.test_live import engine, fake_model  # noqa: F401  (fixture)
 
-SCRIPTS = ("common.js", "app.js", "perf.js", "shape_perf.js")
+SCRIPTS = ("common.js", "app.js", "score.js", "perf.js", "shape_perf.js")
 
 
 def test_every_element_the_scripts_look_up_exists_in_the_page():
@@ -114,3 +114,28 @@ def test_side_menu_holds_brand_and_tabs_and_header_centers_the_asset_switch():
     assert "brand" not in header and 'class="top-left"' in header and 'id="inst-switch"' in header
     assert "grid-template-columns: 1fr auto 1fr" in css                     # ativo no centro do cabeçalho
     assert "stroke: #fff" in css and ".nav-collapsed .nav-label { display: none; }" in css
+
+
+def test_performance_tab_opens_with_the_grades_and_keeps_the_jargon_in_the_details():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    score = (WEB_DIR / "score.js").read_text(encoding="utf-8")
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+    perf = html[html.index('id="view-perf"'):html.index("</main>", html.index('id="view-perf"'))]
+    front, details = perf[:perf.index('id="perf-more"')], perf[perf.index('id="perf-more"'):]
+    assert 'id="score-dir"' in front and 'id="score-shape"' in front
+    assert '<details class="card perf-more" id="perf-more">' in html                    # começa fechado
+    for moved in ('data-model="direcao"', 'data-source="registrado"', 'id="perf-metrics"', 'id="sp-metrics"', 'id="perf-facts"'):
+        assert moved in details and moved not in front
+    for jargon in ("log-loss", "pinball", "AUC", "Brier", "bootstrap", "breakeven", "holdout", "quantil "):
+        assert jargon not in front and jargon not in score, jargon                       # a nota fala a língua do usuário
+    for words in ("Indo bem", "Atenção", "Indo mal", "Sem certeza", "Semana a semana"):
+        assert words in score
+    assert "--h: clamp(150px" in css                                                     # colunas altas (pedido do usuário)
+
+
+def test_model_in_use_comes_first_in_the_details_and_the_accumulated_chart_is_gone():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert "Evolução da diferença" not in html and "evo-chart" not in html
+    direction, shape = html[html.index('id="perf-dir"'):html.index('id="perf-shape"')], html[html.index('id="perf-shape"'):]
+    assert direction.index('id="perf-facts"') < direction.index('id="perf-metrics"')
+    assert shape.index('id="sp-facts"') < shape.index('id="sp-hfilter"') < shape.index('id="sp-metrics"')   # acima do filtro de candle

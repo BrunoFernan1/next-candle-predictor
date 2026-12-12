@@ -3,6 +3,16 @@ window.NCP = (() => {
   "use strict";
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+  // números e datas da guia Desempenho (pt-BR)
+  const num = (v, d) => (v === null || v === undefined ? "—" : v.toLocaleString("pt-BR", { minimumFractionDigits: d, maximumFractionDigits: d }));
+  const fmt = {
+    num,
+    signed: (v, d) => (v === null || v === undefined ? "—" : `${v > 0 ? "+" : v < 0 ? "−" : ""}${num(Math.abs(v), d)}`),
+    pct: (v, d = 1) => (v === null || v === undefined ? "—" : `${num(v * 100, d)}%`),
+    int: (v) => (v === null || v === undefined ? "—" : v.toLocaleString("pt-BR")),
+    dt: (s) => { if (!s) return "—"; const [d, t] = s.split(" "); const [Y, M, D] = d.split("-"); return `${D}/${M}/${Y}${t ? " " + t.slice(0, 5) : ""}`; },
+  };
+
   // Erro de script antes de a página terminar de iniciar vira aviso na faixa "agora", nunca uma página vazia e muda
   // (ex.: um script antigo do cache do navegador junto com a página nova). Depois de iniciada, erros só vão ao console.
   let started = false;
@@ -108,5 +118,5 @@ window.NCP = (() => {
 
   const boot = () => { hydrateInfo(); hoverTips(); sideNav(); };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();
-  return { esc, info, hydrateInfo, popover, crosshairTip, ready };
+  return { esc, fmt, info, hydrateInfo, popover, crosshairTip, ready };
 })();

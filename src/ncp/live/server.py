@@ -26,7 +26,7 @@ from ncp.config import PROJECT_ROOT, default_instrument, get_settings, instrumen
 from ncp.data import bronze
 from ncp.data.quality import timeframe_hours
 from ncp.live import candle_predictions, predictions, structure
-from ncp.live.feed import FeedLoop, LiveFeed, chart_candles
+from ncp.live.feed import FeedLoop, LiveFeed, chart_candles, server_now
 from ncp.live.model_loader import LiveCandleModel, LiveModel, load_candle_model, load_champion, mlflow_available
 from ncp.live.startup import Progress
 
@@ -91,6 +91,14 @@ def utility_of(reference: dict | None) -> dict | None:
             "horizontes": [{"n": int(c["horizonte"]), "acerto": _clean(c.get("taxa_acerto")),
                             "breakeven": _clean(c.get("breakeven")), "pontos_medio": _clean(c.get("pontos_liquidos_medio"))}
                            for c in rows]}
+
+
+def retrain_status(trained_until: str, now: pd.Timestamp) -> dict:
+    """Já há mês completo novo para o retreino mensal (mesma regra do retrain.bat)? Senão, a partir de quando."""
+    from ncp.training.months import has_new_month, retrain_available_from
+
+    trained = pd.Timestamp(trained_until)
+    return {"disponivel": has_new_month(trained, now), "a_partir_de": retrain_available_from(trained).strftime("%Y-%m-%d")}
 
 
 def model_info(model: LiveModel | None, error: str | None, disabled: bool = False) -> dict:
@@ -284,12 +292,18 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
                     bronze.read_bronze(engine, desk.bronze_table), n))
             return desk.struct_cache["data"]
 
-    def with_link(report: dict) -> dict:
+    def with_link(report: dict, instrument: str) -> dict:
         uri = os.environ.get("MLFLOW_TRACKING_URI")
         ref = report.get("referencia") or {}
         link = (f"{uri}/#/experiments/{ref['experiment_id']}/runs/{ref['run_id']}"
                 if uri and ref.get("run_id") else None)
-        return {"ok": True, **report, "mlflow_link": link, "mlflow_online": mlflow_available(uri)}
+        return {"ok": True, **report, "mlflow_link": link, "mlflow_online": mlflow_available(uri),
+                "retreino": retrain_status(report["treinado_ate"],
+                                           server_now(instrument_settings(instrument)["market"]["server_timezone"]))}
+
+    def unavailable(model_state: dict, default: str) -> dict:
+        """`disabled`: o ativo não usa este modelo (a guia esconde o cartão); senão, é falha (a guia mostra o motivo)."""
+        return {"ok": False, "error": model_state.get("error") or default, "disabled": bool(model_state.get("disabled"))}
 
     @app.get("/api/performance")
     def get_performance(instrumento: str | None = None):
@@ -298,7 +312,7 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
         desk = desk_of(instrumento)
         model = desk.feed.model
         if model is None:
-            return {"ok": False, "error": desk.feed.state.model.get("error") or "Modelo indisponível."}
+            return unavailable(desk.feed.state.model, "Modelo indisponível.")
         with use_instrument(desk.name):
             horizons = get_settings()["target"]["horizons"]
             with engine.connect() as con:   # recalcula só quando chega candle novo ou previsão nova/resolvida
@@ -312,7 +326,7 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
                 if desk.perf_cache.get("key") != key:
                     desk.perf_cache.update(key=key, report=performance.compute(model, engine))
                 report = desk.perf_cache["report"]
-        return with_link(report)
+        return with_link(report, desk.name)
 
     @app.get("/api/shape_performance")
     def get_shape_performance(instrumento: str | None = None):
@@ -323,7 +337,7 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
         feed = desk.feed
         m = feed.candle_model
         if m is None:
-            return {"ok": False, "error": feed.state.candle_model.get("error") or "Modelo do formato do candle indisponível."}
+            return unavailable(feed.state.candle_model, "Modelo do formato do candle indisponível.")
         with use_instrument(desk.name):
             with engine.connect() as con:   # recalcula só quando chega candle novo ou previsão nova/resolvida
                 key = (m.version,
@@ -336,7 +350,7 @@ def create_app(start_feed: bool = True, model: LiveModel | None = None,
                 if desk.shape_cache.get("key") != key:
                     desk.shape_cache.update(key=key, report=shape_performance.compute(m, engine))
                 report = desk.shape_cache["report"]
-        return with_link(report)
+        return with_link(report, desk.name)
 
     @app.post("/api/restart")
     async def restart_app(request: Request):

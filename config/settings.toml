@@ -215,6 +215,10 @@ skew_tolerance = 1e-6                     # |p ao vivo - p reconstruída| acima 
 candle_baseline = "amplitude_hora__sem_peso"   # formato do candle (7c): sazonal, a linha de base mais forte no holdout
 window_lookbacks = 10          # features das previsões reconstruídas: só desde (treinado_ate - 10 x live.features_lookback
                                # candles), não desde o início da bronze (BTC: 3,6 GB de pico antes); aprovado em 2026-12-11
+verdict_min_weeks = 4          # semanas depois do treino para a nota valer pelo uso; antes disso, a nota dos testes
+                               # (opções 2/4/8; aprovado em 2026-12-12)
+band_tolerance = 0.05          # distância do ideal (80%) que ainda conta como "dentro da faixa" na nota
+                               # (opções 0,03/0,05; aprovado em 2026-12-12)
 
 [retrain]
 # Retreino mensal (scripts\retrain.bat): mini walk-forward da receita do champion + nova versão challenger

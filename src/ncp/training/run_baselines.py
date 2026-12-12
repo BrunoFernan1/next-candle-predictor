@@ -27,7 +27,7 @@ from ncp.features.target import output_label, target_column
 from ncp.training.dataset import (future_close_column, load_training_data, model_features, split_holdout,
                                   until_holdout_end)
 from ncp.training.metrics import (block_bootstrap_diff, calibration_table, class_logloss, class_metrics,
-                                  coverage_report, pinball, probability_metrics, quantile_metrics, row_logloss)
+                                  coverage_report, hit_rate, pinball, probability_metrics, quantile_metrics, row_logloss)
 from ncp.training.models import ALL_MODELS, NAIVE_MODELS, make_model
 from ncp.training.pyfunc_model import DirectionModel
 from ncp.training.splits import walk_forward_folds
@@ -148,10 +148,12 @@ def evaluate(preds: pd.DataFrame, settings, target=None) -> tuple[dict, pd.DataF
         g = preds[preds["horizon"] == n]
         for k, v in probability_metrics(g["y"].to_numpy(), g["p"].to_numpy()).items():
             metrics[f"{k}_{output_label(n)}"] = v
-        cov = coverage_report(g["y"], g["p"], g["close"], g["future_close"], g["cost_points"], rep["coverage_bands"])
+        metrics[f"acerto_{output_label(n)}"] = hit_rate(g["y"], g["p"])   # guia Desempenho: acerto do modelo x do chute
+        cov = coverage_report(g["y"], g["p"], g["close"], g["future_close"], g["cost_points"], rep["coverage_bands"],
+                              week_block(g["datetime"]), rep["bootstrap_resamples"])
         coverage.append(cov.assign(horizonte=n))
         calib.append(calibration_table(g["y"].to_numpy(), g["p"].to_numpy(), rep["calibration_bins"]).assign(horizonte=n))
-    for k in ("logloss", "auc", "brier"):
+    for k in ("logloss", "auc", "brier", "acerto"):
         metrics[f"{k}_media"] = float(np.mean([metrics[f"{k}_{output_label(n)}"] for n in keys]))
     return metrics, pd.concat(coverage), pd.concat(calib)
 

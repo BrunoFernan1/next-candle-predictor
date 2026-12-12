@@ -28,10 +28,10 @@ from ncp.config import get_settings
 from ncp.data import bronze
 from ncp.data.quality import timeframe_hours
 from ncp.features.target import target_column
-from ncp.live import predictions
+from ncp.live import predictions, scorecard
 from ncp.live.model_loader import LiveModel
 from ncp.training.dataset import load_training_data, model_features
-from ncp.training.metrics import (block_bootstrap_diff, calibration_table, coverage_by_thresholds,
+from ncp.training.metrics import (block_bootstrap_diff, calibration_table, coverage_by_thresholds, hit_rate,
                                   probability_metrics, row_logloss)
 from ncp.training.run_baselines import fit_model, prediction_frame, scheme_from_name, week_block
 
@@ -163,7 +163,6 @@ def horizon_report(g: pd.DataFrame, thresholds: dict, settings: dict) -> dict:
     rep = settings["report"]
     alpha = rep["significance_level"]
     y, p, pb = g["y"].to_numpy(), g["p"].to_numpy(), g["p_base"].to_numpy()
-    hit = np.where(p > 0.5, y == 1, y == 0)
     ll_m, ll_b = row_logloss(y, p), row_logloss(y, pb)
     weeks = int(week_block(g["datetime"]).nunique())
     diff = block_bootstrap_diff(ll_m, ll_b, week_block(g["datetime"]), rep["bootstrap_resamples"])
@@ -172,15 +171,16 @@ def horizon_report(g: pd.DataFrame, thresholds: dict, settings: dict) -> dict:
     return {
         "n": int(len(g)),
         "semanas": weeks,
-        "modelo": probability_metrics(y, p) | {"acerto": float(hit.mean())},
-        "linha_de_base": probability_metrics(y, pb),
+        "modelo": probability_metrics(y, p) | {"acerto": hit_rate(y, p)},
+        "linha_de_base": probability_metrics(y, pb) | {"acerto": hit_rate(y, pb)},
         # mesma regra do treino: p_valor = fração das reamostragens em que o modelo NÃO é melhor
         "diferenca": diff | {"significativo_melhor": diff["p_valor"] is not None and diff["p_valor"] < alpha
                                                      and diff["diff_media"] < 0,
                              "significativo_pior": diff["p_valor"] is not None and diff["p_valor"] > 1 - alpha
                                                    and diff["diff_media"] > 0},
         "cobertura": coverage_by_thresholds(y, p, g["close"], g["future_close"], g["cost_points"],
-                                            thresholds).to_dict("records"),
+                                            thresholds, week_block(g["datetime"]),
+                                            rep["bootstrap_resamples"]).to_dict("records"),
         "calibracao": calibration(y, p, rep["calibration_bins"]),
     }
 
@@ -192,16 +192,13 @@ def calibration(y, p, bins: int) -> list[dict]:
         return []
 
 
-def evolution(frame: pd.DataFrame) -> dict:
-    """Diferença ACUMULADA de log-loss (modelo - linha de base) semana a semana, por horizonte.
-    Abaixo de zero = modelo melhor até ali."""
-    out = {}
-    for n, g in frame.groupby("horizon"):
-        d = pd.DataFrame({"week": pd.to_datetime(g["datetime"]).dt.to_period("W-SUN").dt.start_time,
-                          "d": row_logloss(g["y"], g["p"]) - row_logloss(g["y"], g["p_base"])})
-        weekly = d.groupby("week")["d"].agg(["sum", "size"])
-        cum = weekly["sum"].cumsum() / weekly["size"].cumsum()   # média acumulada até a semana
-        out[str(n)] = [{"time": w.strftime("%Y-%m-%d"), "value": float(v)} for w, v in cum.items()]
+def weekly(frame: pd.DataFrame) -> list[dict]:
+    """Acerto do modelo e do chute em cada semana ISOLADA (todos os horizontes juntos)."""
+    out = []
+    for w, g in frame.groupby(pd.to_datetime(frame["datetime"]).dt.to_period("W-SUN")):
+        y = g["y"].to_numpy()
+        out.append({"semana": w.start_time.strftime("%Y-%m-%d"), "n": int(g["datetime"].nunique()),
+                    "acerto": hit_rate(y, g["p"].to_numpy()), "acerto_base": hit_rate(y, g["p_base"].to_numpy())})
     return out
 
 
@@ -249,7 +246,7 @@ def compute(model: LiveModel, engine=None, data: pd.DataFrame | None = None) -> 
     for name, probs in (("reconstruido", rec), ("registrado", reg)):
         frame = long_frame(probs, data, horizons)
         if frame.empty:
-            report["fontes"][name] = {"horizontes": {str(n): {"n": 0} for n in horizons}, "evolucao": {}}
+            report["fontes"][name] = {"horizontes": {str(n): {"n": 0} for n in horizons}, "por_semana": []}
             continue
         frame["p_base"] = np.nan
         for n in horizons:
@@ -259,6 +256,7 @@ def compute(model: LiveModel, engine=None, data: pd.DataFrame | None = None) -> 
         report["fontes"][name] = {
             "horizontes": {str(n): horizon_report(frame[frame["horizon"] == n], model.thresholds.get(n, {}), s)
                            for n in horizons},
-            "evolucao": evolution(frame),
+            "por_semana": weekly(frame),
         }
-    return clean(report)
+    report = clean(report)
+    return report | {"nota": scorecard.direction_card(report, model.tags, model.proven_edge, s)}

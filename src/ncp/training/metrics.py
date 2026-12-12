@@ -20,6 +20,12 @@ def probability_metrics(y: np.ndarray, p: np.ndarray) -> dict:
     }
 
 
+def hit_rate(y: np.ndarray, p: np.ndarray) -> float:
+    """Fração de direções certas (p > 0,5 = alta). Só para leitura: a métrica de decisão continua sendo a log-loss."""
+    y, p = np.asarray(y), np.asarray(p)
+    return float(np.where(p > 0.5, y == 1, y == 0).mean())
+
+
 def class_logloss(y: np.ndarray, P: np.ndarray) -> np.ndarray:
     """Log-loss por linha com várias classes: -log(P da classe observada). P: uma coluna por classe."""
     P = np.clip(np.asarray(P, dtype=float), EPS, 1)
@@ -68,7 +74,7 @@ def calibration_table(y: np.ndarray, p: np.ndarray, bins: int) -> pd.DataFrame:
               .reset_index(drop=True))
 
 
-def coverage_report(y, p, close, future_close, cost_points, bands) -> pd.DataFrame:
+def coverage_report(y, p, close, future_close, cost_points, bands, blocks=None, resamples: int = 0) -> pd.DataFrame:
     """Para os `band` candles mais confiantes (|p - 0.5|): acerto, pontos líquidos e breakeven.
 
     Direção: compra se p > 0.5, venda se p < 0.5. Pontos brutos = movimento a favor;
@@ -77,13 +83,16 @@ def coverage_report(y, p, close, future_close, cost_points, bands) -> pd.DataFra
     """
     conf = np.abs(np.asarray(p) - 0.5)
     thresholds = {band: float(np.quantile(conf, 1 - band)) for band in bands}
-    return coverage_by_thresholds(y, p, close, future_close, cost_points, thresholds)
+    return coverage_by_thresholds(y, p, close, future_close, cost_points, thresholds, blocks, resamples)
 
 
-def coverage_by_thresholds(y, p, close, future_close, cost_points, thresholds: dict) -> pd.DataFrame:
+def coverage_by_thresholds(y, p, close, future_close, cost_points, thresholds: dict, blocks=None,
+                           resamples: int = 0) -> pd.DataFrame:
     """Mesmo relatório de coverage_report, com limiares de |p - 0.5| FIXOS ({faixa: limiar}).
 
     Usado ao vivo: os limiares vêm do treino, então a cobertura realizada pode diferir da faixa.
+    Com `blocks` (semanas), também o intervalo de 95% dos pontos líquidos por operação e `p_liquido` = fração das
+    reamostragens em que eles NÃO são positivos (vazios com menos de 2 semanas com sinais).
     """
     y, p = np.asarray(y), np.asarray(p)
     conf = np.abs(p - 0.5)
@@ -111,7 +120,17 @@ def coverage_by_thresholds(y, p, close, future_close, cost_points, thresholds: d
             "pontos_liquidos_medio": float((g - c).mean()) if len(g) else float("nan"),
             "pontos_liquidos_total": float((g - c).sum()),
         })
+        if blocks is not None:
+            rows[-1] |= net_points_interval(g - c, np.asarray(blocks)[sel], resamples)
     return pd.DataFrame(rows)
+
+
+def net_points_interval(net: np.ndarray, blocks: np.ndarray, resamples: int) -> dict:
+    """Intervalo de 95% dos pontos líquidos por operação, reamostrando blocos (semanas)."""
+    if len(np.unique(blocks)) < 2:
+        return {"ic95_inf_liquido": float("nan"), "ic95_sup_liquido": float("nan"), "p_liquido": float("nan")}
+    d = block_bootstrap_diff(-net, np.zeros(len(net)), blocks, resamples)   # perda = -ganho
+    return {"ic95_inf_liquido": -d["ic95_sup"], "ic95_sup_liquido": -d["ic95_inf"], "p_liquido": d["p_valor"]}
 
 
 def holm(p_values, alpha: float) -> list[bool]:

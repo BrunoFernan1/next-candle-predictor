@@ -1,23 +1,18 @@
-/* Guia Desempenho — formato do candle (máxima, mínima e amplitude do próximo candle), fora da amostra.
-   Alterna com a seção de direção (perf.js) pelo seletor "Modelo"; a fonte (reconstruído/registrado) é a mesma. */
+/* Guia Desempenho — formato do candle (na tela, "Faixas de preço"): carrega o relatório, entrega ao cartão da nota
+   (score.js) e desenha os detalhes técnicos. Nos detalhes, alterna com a direção (perf.js) pelo seletor "Modelo". */
 (() => {
   "use strict";
-  const LWC = window.LightweightCharts;
   const $ = (id) => document.getElementById(id);
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   // cor = componente (máxima, mínima, amplitude), igual em todos os candles: slots categóricos validados (os dos horizontes)
-  const C = { surface: css("--surface"), muted: css("--muted"), grid: css("--grid"), axis: css("--axis"),
+  const C = { muted: css("--muted"),
     comp: { maxima: css("--h1"), minima: css("--h2"), amplitude: css("--h3") } };
   const COMP = { maxima: "Máxima", minima: "Mínima", amplitude: "Amplitude" };
 
-  const num = (v, d) => (v === null || v === undefined ? "—" : v.toLocaleString("pt-BR", { minimumFractionDigits: d, maximumFractionDigits: d }));
-  const signed = (v, d) => (v === null || v === undefined ? "—" : `${v > 0 ? "+" : v < 0 ? "−" : ""}${num(Math.abs(v), d)}`);
-  const pct = (v, d = 1) => (v === null || v === undefined ? "—" : `${num(v * 100, d)}%`);
-  const int = (v) => (v === null || v === undefined ? "—" : v.toLocaleString("pt-BR"));
-  const dt = (s) => { if (!s) return "—"; const [d, t] = s.split(" "); const [Y, M, D] = d.split("-"); return `${D}/${M}/${Y}${t ? " " + t.slice(0, 5) : ""}`; };
+  const { num, signed, pct, int, dt } = window.NCP.fmt;
   const status = (cls, icon, text, title = "") => `<span class="status ${cls}" title="${title}"><span class="ic">${icon}</span>${text}</span>`;
 
-  const state = { model: "direcao", source: "reconstruido", horizon: 1, report: null, stale: true, loading: false, evo: null, evoSeries: {} };
+  const state = { model: "direcao", source: "reconstruido", horizon: 1, report: null, stale: true, loading: false };
   try { state.model = localStorage.getItem("ncp.perfModel") || "direcao"; } catch { /* sem storage */ }
 
   const info = (o) => state.report.saidas.find((s) => s.saida === o) ?? {};
@@ -49,7 +44,8 @@
     $("perf-shape").hidden = !active();
     $("perf-updated").hidden = active();
     $("sp-updated").hidden = !active();
-    if (active() && perfVisible()) { if (state.stale) load(); else render(); }
+    renderDetails();
+    if (!active()) window.dispatchEvent(new Event("ncp:perf-direction"));
   }
   document.querySelectorAll(".seg-btn[data-model]").forEach((b) => b.addEventListener("click", () => {
     state.model = b.dataset.model;
@@ -58,17 +54,18 @@
   }));
   document.querySelectorAll(".seg-btn[data-source]").forEach((b) => b.addEventListener("click", () => {
     state.source = b.dataset.source;
-    if (active()) render();
+    renderDetails();
   }));
+  $("perf-more").addEventListener("toggle", () => renderDetails());
   document.querySelectorAll(".tab[data-view]").forEach((t) => t.addEventListener("click", () => {
-    if (perfVisible() && active()) { if (state.stale) load(); else render(); }
+    if (perfVisible() && state.stale) load();
   }));
 
   let timer = null;
   window.addEventListener("ncp:event", (e) => {
     if (!["closed", "candle_prediction", "candle_predictions_updated"].includes(e.detail.type)) return;
     state.stale = true;
-    if (perfVisible() && active()) { clearTimeout(timer); timer = setTimeout(load, 1500); }
+    if (perfVisible()) { clearTimeout(timer); timer = setTimeout(load, 1500); }
   });
 
   async function load() {
@@ -76,19 +73,19 @@
     state.loading = true;
     $("sp-body").classList.add("loading");
     $("sp-updated").textContent = "calculando…";
+    window.NCP.score.loading($("score-shape"), "Faixas de preço");
     try {
       const inst = new URLSearchParams(location.search).get("instrumento");
       const r = await fetch(`/api/shape_performance${inst ? `?instrumento=${encodeURIComponent(inst)}` : ""}`).then((x) => x.json());
-      if (!r.ok) throw new Error(r.error || "erro ao calcular");
+      if (!r.ok) throw Object.assign(new Error(r.error || "erro ao calcular"), { disabled: r.disabled });
       state.report = r;
       state.stale = false;
-      $("sp-error").hidden = true;
       $("sp-body").hidden = false;
       render();
     } catch (e) {
-      $("sp-error").hidden = false;
-      $("sp-error").innerHTML = `<div>Não foi possível calcular o desempenho do formato do candle: ${e.message}</div>`;
-      if (!state.report) $("sp-body").hidden = true;
+      window.NCP.score.failed($("score-shape"), "Faixas de preço", e.message, e.disabled);
+      state.report = null;
+      $("sp-body").hidden = true;
       $("sp-updated").textContent = "";
     } finally {
       state.loading = false;
@@ -105,18 +102,20 @@
     $("sp-hfilter").hidden = hs.length < 2;
     $("sp-horizons").innerHTML = hs.map((n) => `<button class="seg-btn${n === state.horizon ? " active" : ""}" role="radio"
       aria-checked="${n === state.horizon}" data-h="${n}">${n === 1 ? "Próximo candle" : `+${n} candles`}</button>`).join("");
-    $("sp-horizons").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { state.horizon = Number(b.dataset.h); render(); }));
+    $("sp-horizons").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { state.horizon = Number(b.dataset.h); renderDetails(); }));
   }
 
   function render() {
+    window.NCP.score.shape($("score-shape"), state.report);
+    renderDetails();
+  }
+  function renderDetails() {
     const r = state.report;
-    if (!r) return;
+    if (!r || !$("perf-more").open || !active()) return;
     renderHorizons();
     $("sp-updated").textContent = `dados até ${dt(r.dados_ate)} · ${int(r.previsoes.reconstruido)} previsões reconstruídas · ${int(r.previsoes.registrado)} registradas ao vivo`;
-    renderVerdict(r);
     renderSummary(r);
     renderMetrics(r);
-    renderEvolution();
     renderCalibration(r);
   }
 
@@ -148,43 +147,6 @@
     if (rejected.length < r.saidas.length)   // aprovação parcial: o app só mostra as saídas aprovadas
       return status("good", "✓", "comprovada nas saídas mostradas") + `<small>não aprovada(s), não mostrada(s): ${rejected.map((s) => nameOf(s.saida)).join(", ")}</small>`;
     return status("warn", "⚠", "não comprovada");
-  }
-
-  // ------------------------------------------------------------------ veredito: todas as saídas contra a linha de base
-  const SHORT = { maxima: "Máx", minima: "Mín", amplitude: "Amp" };
-  const item = (cls, icon, label, text) => `<span class="v-item ${cls}"><span class="ic">${icon}</span>${label} <small>${text}</small></span>`;
-  function renderVerdict(r) {
-    const ss = src().saidas, el = $("sp-verdict"), outs = r.saidas.map((x) => x.saida);
-    const n = outs.reduce((a, o) => a + (ss[o]?.n ?? 0), 0);
-    const where = state.source === "reconstruido" ? "fora da amostra" : "ao vivo";
-    if (!n) {
-      el.className = "card verdict idle";
-      el.innerHTML = `<div class="v-head"><b><span class="ic">–</span>Ainda sem candles com resultado ${where}</b></div>`;
-      return;
-    }
-    const label = (o) => `${SHORT[info(o).componente] ?? o} +${info(o).n}`;
-    const vs = outs.map((o) => {
-      const d = ss[o]?.diferenca;
-      if (!ss[o]?.n || !d) return ["idle", item("idle", "–", label(o), "sem resultados")];
-      if (d.p_valor === null) return ["noci", item("idle", "–", label(o), "sem intervalo ainda")];
-      if (d.significativo_melhor) return ["good", item("good", "✓", label(o), "melhor")];
-      if (d.significativo_pior) return ["bad", item("bad", "✗", label(o), "pior")];
-      return ["idle", item("idle", "–", label(o), "sem diferença")];
-    });
-    const inside = outs.map((o) => ss[o]?.modelo?.dentro_faixa).filter((v) => v !== null && v !== undefined);
-    const lo = r.quantis[0], hi = r.quantis[r.quantis.length - 1];
-    const better = vs.filter(([c]) => c === "good").length, worse = vs.filter(([c]) => c === "bad").length, all = outs.length;
-    const [cls, icon, head] = vs.every(([c]) => c === "noci") ? ["idle", "–", "Poucas semanas para comparar com a linha de base (o intervalo precisa de 2 ou mais)"]
-      : worse ? ["bad", "✗", `Pior que a linha de base em ${worse} de ${all} saídas`]
-      : better === all ? ["good", "✓", `Melhor que a linha de base nas ${all} saídas`]
-        : better ? ["warn", "⚠", `Melhor que a linha de base em ${better} de ${all} saídas`]
-          : ["warn", "⚠", "Sem vantagem significativa sobre a linha de base"];
-    const weeks = Math.max(...outs.map((o) => ss[o]?.semanas ?? 0));
-    const span = inside.length ? (Math.max(...inside) - Math.min(...inside) < 5e-4 ? pct(inside[0]) : `${pct(Math.min(...inside))} a ${pct(Math.max(...inside))}`) : "—";
-    el.className = `card verdict ${cls}`;
-    el.innerHTML = `<div class="v-head"><b><span class="ic">${icon}</span>${head}</b><span>${where} · ${int(n)} avaliações · ${weeks} semana${weeks === 1 ? "" : "s"}</span></div>
-      <div class="v-label">Contra a linha de base (pinball)</div><div class="v-items">${vs.map((x) => x[1]).join("")}</div>
-      <div class="v-label">Dentro da faixa de ${pct(hi - lo, 0)}</div><div class="v-items"><span class="v-item idle">${span} <small>das máximas, mínimas e amplitudes (ideal ${pct(hi - lo, 0)})</small></span></div>`;
   }
 
   function verdict(d, weeks) {
@@ -221,68 +183,6 @@
     }).join("") + "</tbody>";
   }
 
-  // ------------------------------------------------------------------ evolução (Lightweight Charts)
-  function ensureEvoChart() {
-    if (state.evo) return;
-    state.evo = LWC.createChart($("sp-evo-chart"), {
-      autoSize: true,
-      layout: { background: { type: "solid", color: C.surface }, textColor: C.muted, fontFamily: "system-ui, -apple-system, 'Segoe UI', sans-serif", fontSize: 12, attributionLogo: true },
-      grid: { vertLines: { visible: false }, horzLines: { color: C.grid } },
-      rightPriceScale: { borderColor: C.axis },
-      timeScale: { borderColor: C.axis },
-      crosshair: { mode: LWC.CrosshairMode.Magnet, vertLine: { color: C.axis, labelBackgroundColor: "#383835" }, horzLine: { color: C.axis, labelBackgroundColor: "#383835" } },
-      localization: { locale: "pt-BR", priceFormatter: (p) => signed(p, 4) },
-      handleScroll: false, handleScale: false,
-    });
-    window.NCP.crosshairTip(state.evo, $("sp-evo-chart"), $("sp-evo-tip"), (param) => {
-      const rows = outputs().map((o) => [o, state.evoSeries[o] && param.seriesData.get(state.evoSeries[o])?.value]).filter(([, v]) => v !== undefined);
-      return rows.length ? `<div class="tip-head">Semana de ${weekLabel(param.time)}</div>` + rows.map(([o, v]) =>
-        `<div class="tip-row"><span class="tip-line" style="background:${colorOf(o)}"></span><b>${signed(v, 5)}</b> ${nameOf(o)}</div>`).join("") : null;
-    });
-  }
-  const pad = (n) => String(n).padStart(2, "0");
-  const weekLabel = (t) => (typeof t === "string" ? dt(t)
-    : typeof t === "object" ? `${pad(t.day)}/${pad(t.month)}/${t.year}` : dt(new Date(t * 1000).toISOString().slice(0, 10)));
-
-  function series(o) {
-    if (!state.evoSeries[o]) {
-      state.evoSeries[o] = state.evo.addSeries(LWC.LineSeries, { color: colorOf(o), lineWidth: 2, title: nameOf(o), priceLineVisible: false,
-        crosshairMarkerRadius: 4, crosshairMarkerBorderColor: C.surface, crosshairMarkerBorderWidth: 2,
-        autoscaleInfoProvider: (orig) => {   // o zero (empate com a linha de base) sempre visível
-          const r = orig();
-          return r && { ...r, priceRange: { minValue: Math.min(0, r.priceRange.minValue), maxValue: Math.max(0, r.priceRange.maxValue) } };
-        } });
-      state.evoSeries[o].createPriceLine(   // zero em cada série: as de outro candle ficam ocultas
-        { price: 0, color: C.axis, lineWidth: 1, lineStyle: LWC.LineStyle.Solid, axisLabelVisible: false });
-    }
-    return state.evoSeries[o];
-  }
-
-  function renderEvolution() {
-    const evo = src().evolucao;
-    const any = outputs().some((o) => (evo[o] ?? []).length);
-    $("sp-evo-empty").hidden = any;
-    $("sp-evo-chart").hidden = !any;
-    if (!any) {
-      $("sp-evo-empty").innerHTML = "<div>Sem semanas avaliadas ainda.</div>";
-      $("sp-evo-table").innerHTML = "";
-      return;
-    }
-    if (!perfVisible() || !active()) return;
-    ensureEvoChart();
-    for (const s of Object.keys(state.evoSeries)) state.evoSeries[s].applyOptions({ visible: false });   // outro candle
-    for (const o of outputs()) {
-      const pts = evo[o] ?? [];
-      series(o).applyOptions({ visible: true, pointMarkersVisible: pts.length < 3 });   // 1–2 semanas: mostra os pontos
-      series(o).setData(pts.map((p) => ({ time: p.time, value: p.value })));
-    }
-    state.evo.timeScale().fitContent();
-    const weeks = [...new Set(outputs().flatMap((o) => (evo[o] ?? []).map((p) => p.time)))].sort();
-    const val = (o, w) => (evo[o] ?? []).find((p) => p.time === w)?.value;
-    $("sp-evo-table").innerHTML = `<thead><tr><th>Semana (início)</th>${outputs().map((o) => `<th>${nameOf(o)}</th>`).join("")}</tr></thead><tbody>` +
-      weeks.map((w) => `<tr><td>${dt(w)}</td>${outputs().map((o) => `<td>${signed(val(o, w), 5)}</td>`).join("")}</tr>`).join("") + "</tbody>";
-  }
-
   // ------------------------------------------------------------------ calibração (tabela)
   function renderCalibration(r) {
     const ss = src().saidas, qs = r.quantis, ref = r.referencia?.metricas;
@@ -299,4 +199,5 @@
   }
 
   applyModel();
+  if (perfVisible()) load();    // página aberta direto em #desempenho (perf.js já trocou a guia)
 })();
