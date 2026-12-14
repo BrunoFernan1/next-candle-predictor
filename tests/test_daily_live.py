@@ -53,7 +53,7 @@ def bands_model(tags=None, cutoff="2019-06-28 00:00:00") -> LiveCandleModel:
 class Terminal:
     """MT5 de mentira: `upto` = último candle que já abriu; `now` = relógio."""
 
-    def __init__(self, monkeypatch, tmp_path, data, models=True):
+    def __init__(self, monkeypatch, tmp_path, data, candle_model=None):
         self.data, self.connected, self.upto, self.now = data, True, None, None
         monkeypatch.setattr(mt5_source, "fetch_recent_candles", lambda s, tf, n: self.visible().tail(n).reset_index(drop=True))
         monkeypatch.setattr(mt5_source, "fetch_closed_candles",
@@ -61,7 +61,7 @@ class Terminal:
         monkeypatch.setattr(mt5_source, "last_tick_time", lambda s: self.now)
         monkeypatch.setattr(mt5_source, "terminal_connected", lambda: self.connected)
         self.engine = sqlalchemy.create_engine(f"sqlite:///{(tmp_path / 'gold.db').as_posix()}")
-        self.model = bands_model() if models else None
+        self.model = candle_model or bands_model()
         self.feed = LiveFeed(fake_model(), lambda e: None, engine=self.engine, now_fn=lambda: self.now,
                              candle_model=self.model)
 
@@ -122,13 +122,6 @@ def test_delay_counts_only_open_sessions(gold, daily, tmp_path, monkeypatch, now
     assert (st.latest_prediction is not None) == predicted == (st.prediction_note is None)
     if not predicted:
         assert st.prediction_note.startswith("O candle de 02/12 terminou")
-
-
-def test_other_instruments_still_wait_for_the_next_candle():
-    ger = get_settings()
-    assert not ger["live"].get("close_by_clock", False)
-    with use_instrument("btcusd_m5"):
-        assert not get_settings()["live"].get("close_by_clock", False)
 
 
 # ------------------------------------------------------------------ ao vivo = treino

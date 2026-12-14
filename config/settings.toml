@@ -28,6 +28,7 @@ retrain.baseline_rivals = ["taxa_constante__window_48m", "persistencia__half_lif
 performance.baseline = "persistencia__half_life_6m"        # M4: melhor ingênua no holdout da direção do BTC (0,69294)
 performance.candle_baseline = "amplitude_media__sem_peso"  # M4: a linha de base mais forte no holdout do BTC (0,02602)
 dl.experiment_name = "btcusd_m5_dl"
+live.close_by_clock = false      # negocia quase sem pausa; depois da última vela de sexta nada é previsto (regra "consecutivos")
 live.direction_model = true      # M4 (2026-12-10): btcusd_m5_direction champion (v1; v2 após o 1º retreino; mantida pelo usuário, sem utilidade)
 live.candle_model = "btcusd_m5_candle"   # M4 (2026-12-10): champion v1, v2 após o 1º retreino (candle_n123 + os 5 grupos do próprio ativo)
 live.features_lookback = 900     # M4 (2026-12-10): com 600, 30 de 41 candles fora da amostra com `day_` diferente do treino
@@ -84,7 +85,7 @@ retrain.experiment_name = "gold_d1_retreino"
 dl.experiment_name = "gold_d1_dl"
 live.direction_model = true      # fase 4 (2026-12-14): regra simples (persistência), só para acompanhar, sem setas
 live.candle_model = "gold_d1_candle"
-live.close_by_clock = true       # candle fechado pelo relógio: o de sexta é previsto no sábado às 00h02 (o MT5 só o fecharia
+live.close_by_clock = true       # como no Ger40: o de sexta é previsto no sábado às ~00h04 (o MT5 só o fecharia
                                  # no domingo 23h ou segunda 00h) e o atraso conta da abertura do próximo pregão
 # linhas de base da guia Desempenho e do retreino: a melhor regra de cada tipo no walk-forward da fase 3 (a persistência é o
 # próprio champion) e, nas faixas, o método simples mais forte no holdout
@@ -264,6 +265,8 @@ chart_candles = 500            # candles carregados no gráfico ao abrir (~5 sem
 stale_tick_seconds = 120       # sem tick novo por esse tempo -> "sem negociação"
 max_prediction_delay_candles = 1  # candle fechado detectado mais que isso (em candles) depois de fechar não recebe
                                   # previsão (sem retroativas; em horas até 2026-12-10, mesmo valor para o H1)
+close_by_clock = true          # candle fechado pelo relógio, sem esperar o próximo abrir: o das 21h (fim do pregão) ganha
+                               # previsão às ~22h04, não na abertura seguinte, quando já era antigo demais (2026-12-14)
 model_cache_dir = "data/live_model"
 candle_model = "ger40_h1_candle"   # formato do candle no app: champion deste modelo registrado (o alvo vem do modelo)
 model_threads = 2              # threads por previsão no app (RandomForest e LightGBM; a máquina tem 8): as previsões não
