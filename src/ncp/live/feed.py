@@ -14,9 +14,11 @@ Se o app ficou desligado por mais que `data.incremental_candles` candles, lê do
 A resolução das previsões pendentes lê da bronze só o trecho que elas usam (`resolve_pending`), e o horário de fechamento
 da sexta é recalculado só uma vez por dia: ler a bronze inteira a cada candle custava, no BTCUSD M5, ~10 s de CPU e
 +656 MB de memória a cada 5 min (medido em 2026-12-11).
-Com `live.close_by_clock` (GOLD D1, aprovado em 2026-12-14) o candle é dado por fechado pelo relógio, sem esperar o próximo
-abrir (`finished_by_clock`): o de sexta é previsto no sábado às 00h02, não na segunda. O atraso passa a contar da abertura
-do próximo pregão, então fim de semana e feriado não anulam a previsão.
+Com `live.close_by_clock` (GOLD D1 e Ger40 H1, 2026-12-14) o candle é dado por fechado pelo relógio, sem esperar o próximo
+abrir (`finished_by_clock`): o último do pregão (Ger40: 21h; GOLD: sexta) é previsto ~4 minutos depois de terminar, não na
+abertura seguinte. O atraso passa a contar da abertura do próximo pregão, então a pausa da noite, o fim de semana e o feriado
+não anulam a previsão. Se o próximo candle só existe na semana seguinte e o alvo não atravessa o fim de semana (Ger40 na
+sexta às 21h), não há previsão.
 Todas as chamadas ao MT5 acontecem nesta thread (a lib não é thread-safe).
 """
 import threading
@@ -233,14 +235,18 @@ class LiveFeed:
         if self.close_by_clock:         # o atraso só corre com o próximo pregão aberto
             end = now if opened is None else max(end, opened)
         delay = (now - end) / self.candle_duration     # em candles
+        next_week = lambda dt: candle_predictions.crosses_weekend(dt, 1, self.friday_close)
         if self.model is None and self.candle_model is None:
             self.state.prediction_note = "Modelo indisponível: sem previsão."
-        elif self.close_by_clock and opened is not None and now >= opened + self.candle_duration:
+        elif (self.close_by_clock and opened is not None and now >= opened + self.candle_duration
+              and not next_week(opened)):
             self.state.prediction_note = (f"O candle de {self.candle_name(opened)} terminou: a previsão sai em cerca de "
                                           f"{self.live['stale_tick_seconds'] // 60} minutos, com o MT5 conectado à corretora.")
         elif delay > self.live["max_prediction_delay_candles"]:
             self.state.prediction_note = (f"Último candle fechado ({self.candle_name(closed_dt)}) é antigo: "
                                           "sem previsão nova (mercado fechado ou app iniciado depois).")
+        elif next_week(closed_dt):
+            self.state.prediction_note = "O próximo candle é na semana seguinte: sem previsão até a reabertura."
         else:
             self.predict(closed_dt)
         self.publish({"type": "status", "status": self.state.to_dict()})

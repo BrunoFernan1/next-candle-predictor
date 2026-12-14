@@ -195,7 +195,8 @@ def test_gold_d1_is_configured_with_its_own_holdout():
     assert (s["validation"]["holdout_start"], s["validation"]["holdout_end"]) == ("2024-10-01", "2026-10-16")
     assert ger["validation"]["holdout_start"] == "2026-04-01" and "merge_sunday" not in ger["data"]
     assert s["live"]["direction_model"] is True and s["live"]["candle_model"] == "gold_d1_candle"
-    assert s["live"]["close_by_clock"] is True and "close_by_clock" not in ger["live"]
+    assert s["live"]["close_by_clock"] is ger["live"]["close_by_clock"] is True
+    assert instrument_settings("btcusd_m5")["live"]["close_by_clock"] is False
     assert not {s["performance"]["baseline"], *s["retrain"]["baseline_rivals"]} & {ger["performance"]["baseline"]}
     with use_instrument("gold_d1"):
         assert update.targets() == [("GOLD", "D1")]

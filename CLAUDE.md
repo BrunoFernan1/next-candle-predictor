@@ -187,7 +187,7 @@ em um gráfico de candlesticks. A decisão de operar é sempre do usuário, manu
 - Fase 4, app (2026-12-14, plano aprovado pelo usuário): `gold_d1_candle` v1 (`registrar_alvo.bat --alvo candle_n123
   --criterio-media`, treinado até 2026-10-16, tags `criterio_aprovacao = media` e `saidas_vencedoras_holdout` = as de t+1 e
   t+2) e `gold_d1_direction` v1.
-  Candle fechado pelo relógio (`live.close_by_clock`, só no GOLD; `LiveFeed.finished_by_clock`): o horário acabou e, há
+  Candle fechado pelo relógio (`live.close_by_clock`, GOLD e Ger40; `LiveFeed.finished_by_clock`): o horário acabou e, há
   `stale_tick_seconds` (120 s), o terminal está conectado (`terminal_info().connected`) e os valores não mudam; o de sexta é
   previsto no sábado às ~00h04 (se o PC, o MT5 e o app estiverem ligados) e o atraso só conta com o próximo pregão aberto
   (app aberto na segunda ainda prevê com o candle de sexta; depois de meia-noite, espera o candle novo). Faixas da semana
@@ -440,7 +440,14 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   opcional: o app usa a cópia local do champion em `data/live_model/` (baixada quando o
   MLflow está ligado; troca de champion vale ao reiniciar o app). Previsões ao vivo vão para
   `predictions_ger40_h1` (uma por candle/versão; nunca retroativas: candle fechado detectado mais de
-  `live.max_prediction_delay_candles` (=1) candles depois de fechar fica sem previsão; em horas até 2026-12-10). Com o
+  `live.max_prediction_delay_candles` (=1) candles depois de fechar fica sem previsão; em horas até 2026-12-10).
+  Candle das 21h do Ger40 (2026-12-14, pedido do usuário): o MT5 só o dá por fechado na abertura seguinte, 4–5 h depois, e
+  a previsão era pulada toda noite (0 de 37 gravadas). Com `live.close_by_clock = true` em `[live]` (BTC = false explícito,
+  porque herda a seção) ela sai às ~22h04 do servidor (18h04 no PC no inverno europeu), com o mercado fechado; aberto o
+  pregão, o app ainda prevê com ele durante a 1ª hora. Sexta às 21h: sem previsão (`crosses_weekend`: o próximo candle é da
+  semana seguinte, que o alvo não cobre), com o motivo na faixa "agora". Repetido com as 40 noites reais de 2026-10-19 a
+  12-11: 32 de 32 de segunda a quinta previstas, 8 sextas sem; ao vivo x treino: diferença até 2,2e-16 (direção) e 0
+  (faixas). Véspera de feriado que fecha até o fim da semana (15 desde 2019): a previsão sai e termina "sem resultado". Com o
   app desligado por mais que `data.incremental_candles`, o feed lê do MT5 o trecho que falta (`LiveFeed.fetch_closed`;
   antes ficava um buraco na bronze). Hora atual do servidor =
   relógio do PC em `market.server_timezone`. Front-end em `app/web/` (tema escuro, alta azul /

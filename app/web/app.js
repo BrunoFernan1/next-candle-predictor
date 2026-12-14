@@ -558,9 +558,9 @@
     else if (!s.mt5_ok) { cls = "bad"; main = "MT5 indisponível"; sub = `${s.mt5_error ?? "sem conexão"}. Nenhuma previsão até reconectar.`; }
     else if (!s.market_open) {
       cls = "idle"; main = "Mercado fechado";
-      // diário: a previsão da sexta sai com o mercado fechado e vale para a semana seguinte
-      sub = daily() && current ? using()
-        : [s.last_closed && `Último candle fechado: ${fmtCandleStr(s.last_closed)}.`, noModels || (daily() && note)].filter(Boolean).join(" ");
+      // o último candle do pregão é previsto com o mercado já fechado (Ger40: 21h; GOLD: sexta)
+      sub = current ? using()
+        : [s.last_closed && `Último candle fechado: ${fmtCandleStr(s.last_closed)}.`, noModels || note].filter(Boolean).join(" ");
     } else {
       if (s.forming) state.nextClose = toTs(s.forming.time) + tfMinutes() * 60;
       main = state.nextClose ? `Próximo fechamento às ${hm(state.nextClose)}` : "Aguardando o candle em formação…";
