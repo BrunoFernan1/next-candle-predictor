@@ -28,7 +28,7 @@ from ncp.training.dataset import (future_close_column, load_training_data, model
                                   until_holdout_end)
 from ncp.training.metrics import (block_bootstrap_diff, calibration_table, class_logloss, class_metrics,
                                   coverage_report, hit_rate, pinball, probability_metrics, quantile_metrics, row_logloss)
-from ncp.training.models import ALL_MODELS, NAIVE_MODELS, make_model
+from ncp.training.models import ALL_MODELS, NAIVE_MODELS, TREE_MODELS, make_model
 from ncp.training.pyfunc_model import DirectionModel
 from ncp.training.splits import walk_forward_folds
 from ncp.training.weights import WeightScheme, configured_schemes
@@ -45,8 +45,24 @@ def selection_file() -> Path:
 
 
 # ---------------------------------------------------------------- utilidades
+def periods(dt: pd.Series) -> pd.Series:
+    """Período de cada candle nos relatórios: a semana ou, se o instrumento definir `report.bootstrap_block`, outro período
+    do pandas (o GOLD D1 usa "M": a semana dele tem só 5 candles)."""
+    return pd.to_datetime(dt).dt.to_period(get_settings()["report"].get("bootstrap_block", "W-SUN"))
+
+
 def week_block(dt: pd.Series) -> pd.Series:
-    return pd.to_datetime(dt).dt.to_period("W-SUN").astype(str)
+    """Bloco do bootstrap de cada candle (`periods`)."""
+    return periods(dt).astype(str)
+
+
+def trade_cost(frame: pd.DataFrame) -> np.ndarray:
+    """Custo por operação, em preço: spread do candle t e, nos instrumentos com swap configurado, o custo das noites até
+    t+n na direção prevista (p > 0,5 = compra); ver ncp.training.dataset.swap_costs."""
+    cost = frame["cost_points"].to_numpy()
+    if "swap_buy" not in frame:
+        return cost
+    return cost + np.where(frame["p"].to_numpy() > 0.5, frame["swap_buy"], frame["swap_sell"])
 
 
 def check_mlflow(experiment: str | None = None) -> None:
@@ -73,6 +89,11 @@ def is_binary(target) -> bool:
 def model_columns(model, feats) -> list[str]:
     """Features + colunas que um modelo ingênuo lê fora delas (ex.: referências `aux_*`)."""
     return list(dict.fromkeys([*feats, *getattr(model, "columns", [])]))
+
+
+def input_columns(models: dict, feats) -> list[str]:
+    """Colunas que o modelo registrado de um alvo recebe: as de `model_columns` de todas as saídas, sem repetição."""
+    return list(dict.fromkeys(c for m in models.values() for c in model_columns(m, feats)))
 
 
 def fit_model(model_name, scheme, train, n, feats, reference, target=None):
@@ -104,12 +125,13 @@ def prediction_frame(te, p, n, fold_label, target=None) -> pd.DataFrame:
         frame.insert(0, "datetime", te["datetime"].to_numpy())
         frame["close"] = te["close"].to_numpy()
         return frame
+    swap = {side: te[f"{side}_{n}"].to_numpy() for side in ("swap_buy", "swap_sell") if f"{side}_{n}" in te}
     return pd.DataFrame({
         "datetime": te["datetime"].to_numpy(), "horizon": n, "fold": fold_label,
         "y": te[target_column(n)].to_numpy(), "p": p,
         "close": te["close"].to_numpy(), "future_close": te[future_close_column(n)].to_numpy(),
         "cost_points": te["cost_points"].to_numpy(),
-    })
+    } | swap)
 
 
 def frame_loss(frame: pd.DataFrame, target=None) -> np.ndarray:
@@ -149,7 +171,7 @@ def evaluate(preds: pd.DataFrame, settings, target=None) -> tuple[dict, pd.DataF
         for k, v in probability_metrics(g["y"].to_numpy(), g["p"].to_numpy()).items():
             metrics[f"{k}_{output_label(n)}"] = v
         metrics[f"acerto_{output_label(n)}"] = hit_rate(g["y"], g["p"])   # guia Desempenho: acerto do modelo x do chute
-        cov = coverage_report(g["y"], g["p"], g["close"], g["future_close"], g["cost_points"], rep["coverage_bands"],
+        cov = coverage_report(g["y"], g["p"], g["close"], g["future_close"], trade_cost(g), rep["coverage_bands"],
                               week_block(g["datetime"]), rep["bootstrap_resamples"])
         coverage.append(cov.assign(horizonte=n))
         calib.append(calibration_table(g["y"].to_numpy(), g["p"].to_numpy(), rep["calibration_bins"]).assign(horizonte=n))
@@ -197,23 +219,25 @@ def significance(preds: dict[str, pd.DataFrame], winner: str, rivals: list[str],
     return pd.DataFrame(rows)
 
 
-def mean_loss(frame: pd.DataFrame, target) -> pd.Series:
-    """Perda média das saídas do alvo por candle de referência (média das saídas que existem nesse candle)."""
+def mean_loss(frame: pd.DataFrame, target, outputs=None) -> pd.Series:
+    """Perda média das saídas do alvo (ou só de `outputs`) por candle de referência (média das que existem nele)."""
     parts = [pd.Series(frame_loss(g, target), index=g["datetime"].to_numpy(), name=str(key))
-             for key, g in ((k, frame[frame["horizon"] == k]) for k in target.outputs)]
+             for key, g in ((k, frame[frame["horizon"] == k]) for k in (outputs or target.outputs))]
     return pd.concat(parts, axis=1).mean(axis=1)
 
 
-def mean_significance(preds: dict[str, pd.DataFrame], winner: str, rivals: list[str], settings, target) -> pd.DataFrame:
-    """Bootstrap por semanas da perda MÉDIA das saídas: perda(vencedor) - perda(rival) (horizonte = "media")."""
+def mean_significance(preds: dict[str, pd.DataFrame], winner: str, rivals: list[str], settings, target,
+                      outputs=None, label="media") -> pd.DataFrame:
+    """Bootstrap por semanas da perda MÉDIA das saídas (todas ou `outputs`): perda(vencedor) - perda(rival), com
+    horizonte = `label`."""
     rows = []
-    a = mean_loss(preds[winner], target)
+    a = mean_loss(preds[winner], target, outputs)
     for rival in rivals:
-        b = mean_loss(preds[rival], target)
+        b = mean_loss(preds[rival], target, outputs)
         idx = a.index.intersection(b.index)
         res = block_bootstrap_diff(a.loc[idx].to_numpy(), b.loc[idx].to_numpy(), week_block(pd.Series(idx)),
                                    settings["report"]["bootstrap_resamples"])
-        res.update(vencedor=winner, rival=rival, horizonte="media",
+        res.update(vencedor=winner, rival=rival, horizonte=label,
                    significativo=res["p_valor"] < settings["report"]["significance_level"] and res["diff_media"] < 0)
         rows.append(res)
     return pd.DataFrame(rows)
@@ -273,6 +297,8 @@ def run_walk_forward() -> None:
         winner = summary.iloc[0]["combo"]
         best_naive = {m: summary[summary["modelo"] == m].iloc[0]["combo"] for m in NAIVE_MODELS}
         rivals = [c for c in best_naive.values() if c != winner]
+        trained = summary.loc[summary["modelo"].isin(TREE_MODELS), "combo"]
+        best_trained = trained.iloc[0] if len(trained) else None
         # Só o vencedor e os ingênuos voltam do cache: as previsões de todas as combinações juntas não cabem
         # na memória em tempos gráficos curtos (ex.: BTCUSD M5, 36 combinações x 51 folds)
         all_preds = {c: pd.read_pickle(cache_dir() / f"{c}.pkl") for c in [winner, *rivals]}
@@ -289,7 +315,7 @@ def run_walk_forward() -> None:
             conf = np.abs(g["p"].to_numpy() - 0.5)
             thresholds[str(n)] = {str(b): float(np.quantile(conf, 1 - b)) for b in settings["report"]["coverage_bands"]}
         selection_file().write_text(json.dumps({
-            "winner": winner, "best_naive": best_naive, "coverage_thresholds": thresholds,
+            "winner": winner, "best_naive": best_naive, "best_trained": best_trained, "coverage_thresholds": thresholds,
             "walk_forward_run_id": parent.info.run_id,
         }, indent=2), encoding="utf-8")
 
@@ -305,6 +331,26 @@ def run_walk_forward() -> None:
 
 
 # ---------------------------------------------------------------- holdout
+def holdout_predictions(combo: str, data: pd.DataFrame, feats, horizons, settings) -> pd.DataFrame:
+    """Previsões de uma combinação no holdout. `data`: load_training_data até holdout_end. Padrão: um treino só, com tudo
+    antes do holdout. Com `validation.holdout_monthly` (GOLD D1: holdout de 2 anos), um treino por mês com tudo o que vem
+    antes dele (menos a purga), como o retreino mensal."""
+    model_name, scheme_name = combo.split("__")
+    scheme = scheme_from_name(scheme_name)
+    v = settings["validation"]
+    if v.get("holdout_monthly"):
+        parts = [(data.iloc[f.train_idx], data.iloc[f.test_idx], f.test_start, str(f.test_month))
+                 for f in walk_forward_folds(data["datetime"], v["holdout_start"][:7], v["purge_candles"])]
+    else:
+        parts = [(*split_holdout(data), pd.Timestamp(v["holdout_start"]), "holdout")]
+    out = []
+    for train, test, ref, label in parts:
+        for n in horizons:
+            _, te, p = fit_predict(model_name, scheme, train, test, n, feats, ref)
+            out.append(prediction_frame(te, p, n, label))
+    return pd.concat(out, ignore_index=True)
+
+
 def run_holdout(force: bool) -> None:
     settings = get_settings()
     check_mlflow()
@@ -322,19 +368,13 @@ def run_holdout(force: bool) -> None:
     dev, hold = split_holdout(data)
     feats = model_features(dev)
     horizons = settings["target"]["horizons"]
-    ref = pd.Timestamp(settings["validation"]["holdout_start"])
-    combos = [sel["winner"]] + [c for c in sel["best_naive"].values() if c != sel["winner"]]
+    rivals = [c for c in sel["best_naive"].values() if c != sel["winner"]]
+    combos = [sel["winner"]] + rivals
+    if sel.get("best_trained") and sel["best_trained"] not in combos:   # venceu um ingênuo: o melhor treinado entra só para registro
+        combos.append(sel["best_trained"])
     print(f"Holdout: {len(hold)} linhas ({hold['datetime'].min()} -> {hold['datetime'].max()}) | combos: {combos}")
 
-    preds = {}
-    for combo in combos:
-        model_name, scheme_name = combo.split("__")
-        scheme = scheme_from_name(scheme_name)
-        parts = []
-        for n in horizons:
-            _, te, p = fit_predict(model_name, scheme, dev, hold, n, feats, ref)
-            parts.append(prediction_frame(te, p, n, "holdout"))
-        preds[combo] = pd.concat(parts, ignore_index=True)
+    preds = {combo: holdout_predictions(combo, data, feats, horizons, settings) for combo in combos}
 
     with mlflow.start_run(run_name=f"holdout_{sel['winner']}") as run:
         mlflow.set_tags({"stage": "holdout", "vencedor": sel["winner"],
@@ -344,12 +384,12 @@ def run_holdout(force: bool) -> None:
             metrics, cov, calib = evaluate(p, settings)
             results[combo] = (metrics, cov, calib)
             mlflow.log_metrics({f"{combo}.{k}": v for k, v in metrics.items()})
-        rivals = [c for c in combos if c != sel["winner"]]
         sig = significance(preds, sel["winner"], rivals, settings)
         _, cov_w, calib_w = results[sel["winner"]]
         mlflow.log_figure(calibration_plot(calib_w, f"Holdout: {sel['winner']}"), "calibracao_holdout.png")
         log_tables({"significancia.csv": sig, "cobertura.csv": cov_w, "calibracao.csv": calib_w})
         approved = bool(sig.groupby("horizonte")["significativo"].all().all()) if len(sig) else False
+        approved = approved and sel["winner"].split("__")[0] not in NAIVE_MODELS   # um método simples não tem vantagem a provar
         mlflow.set_tag("vence_todas_linhas_de_base", str(approved))
 
         # Modelo de produção: mesma configuração, retreinada com todos os dados até holdout_end (dev + holdout)

@@ -183,3 +183,83 @@ def test_btcusd_m5_is_configured_without_touching_the_default():
     ger = update.targets()
     assert ger[:2] == [("Ger40", "H1"), ("Ger40", "M30")] and len(ger) == 2 + len(update.extra_symbols())
     assert "direction_model" not in instrument_settings("ger40_h1")["live"]
+
+
+# ------------------------------------------------------------------ GOLD D1 (configuração real)
+def test_gold_d1_is_configured_with_its_own_holdout():
+    from ncp.data import update
+
+    config.instrument_settings.cache_clear()
+    s, ger = instrument_settings("gold_d1"), instrument_settings("ger40_h1")
+    assert (s["market"]["symbol"], s["market"]["timeframe"], s["market"]["train_start"]) == ("GOLD", "D1", "2015-01-01")
+    assert (s["validation"]["holdout_start"], s["validation"]["holdout_end"]) == ("2024-10-01", "2026-10-16")
+    assert ger["validation"]["holdout_start"] == "2026-04-01" and "merge_sunday" not in ger["data"]
+    assert s["live"]["direction_model"] is True and s["live"]["candle_model"] == "gold_d1_candle"
+    assert s["live"]["close_by_clock"] is True and "close_by_clock" not in ger["live"]
+    assert not {s["performance"]["baseline"], *s["retrain"]["baseline_rivals"]} & {ger["performance"]["baseline"]}
+    with use_instrument("gold_d1"):
+        assert update.targets() == [("GOLD", "D1")]
+
+
+def daily_candles(first: str, last: str, sundays=()) -> pd.DataFrame:
+    """Candles D1 de segunda a sexta, mais os domingos pedidos (1 hora de pregão), como o MT5 devolve."""
+    days = pd.bdate_range(first, last).union(pd.DatetimeIndex(sundays))
+    i = pd.Series(range(len(days)), dtype="float64")
+    return pd.DataFrame({"datetime": days, "open": 100 + i, "high": 110 + i, "low": 90 + i, "close": 105 + i,
+                         "tick_volume": 1000, "spread": 25, "real_volume": 0})
+
+
+def test_gold_feed_merges_the_sunday_candle_into_monday(tmp_path, monkeypatch):
+    """Ciclo ao vivo em torno de um domingo: sexta fechada, domingo em formação, segunda em formação, terça."""
+    data = daily_candles("2026-10-19", "2026-10-28", ["2026-10-25"])
+    upto = {}
+
+    def fetch(symbol, tf, n, skip=0):
+        d = data[data["datetime"] <= upto["t"]]
+        return d.iloc[:len(d) - skip].tail(n).reset_index(drop=True)
+
+    monkeypatch.setattr(mt5_source, "fetch_recent_candles", fetch)
+    monkeypatch.setattr(mt5_source, "fetch_closed_candles", lambda s, tf, n: fetch(s, tf, n, skip=1))
+    monkeypatch.setattr(mt5_source, "last_tick_time", lambda s: upto["t"])
+    engine = sqlalchemy.create_engine(f"sqlite:///{(tmp_path / 'gold.db').as_posix()}")
+    config.instrument_settings.cache_clear()
+    with use_instrument("gold_d1"):
+        feed = LiveFeed(None, lambda m: None, engine=engine, now_fn=lambda: upto["t"])
+        stored = lambda: [d.strftime("%m-%d") for d in bronze.read_bronze(engine, "bronze_gold_d1")["datetime"]]
+        upto["t"] = pd.Timestamp("2026-10-25")                      # domingo, 23h: começo do candle de segunda
+        feed.poll()
+        assert feed.state.forming["time"].startswith("2026-10-26") and feed.state.last_closed.startswith("2026-10-23")
+        sunday = feed.state.forming
+        upto["t"] = pd.Timestamp("2026-10-26")                      # segunda em formação: já com o domingo somado
+        feed.poll()
+        assert feed.state.forming["time"] == sunday["time"] and feed.state.forming["open"] == sunday["open"]
+        assert feed.state.forming["volume"] == 2000 and feed.state.last_closed.startswith("2026-10-23")
+        assert stored()[-1] == "10-23"                              # o domingo nunca entra sozinho na bronze
+        upto["t"] = pd.Timestamp("2026-10-28")
+        feed.poll()
+        assert stored() == ["10-20", "10-21", "10-22", "10-23", "10-26", "10-27"]
+        monday = bronze.read_bronze(engine, "bronze_gold_d1").set_index("datetime").loc["2026-10-26"]
+        raw = data.set_index("datetime")
+        assert monday["open"] == raw.loc["2026-10-25", "open"] and monday["close"] == raw.loc["2026-10-26", "close"]
+        feed.incremental = 2                                        # trecho que começa na segunda: não desfaz a soma
+        bronze.upsert(engine, "bronze_gold_d1", feed.fetch_closed(), "GOLD", "D1")
+        assert bronze.read_bronze(engine, "bronze_gold_d1").set_index("datetime").loc["2026-10-26", "tick_volume"] == 2000
+
+
+def test_app_serves_the_daily_instrument_without_models(tmp_path, monkeypatch):
+    config.instrument_settings.cache_clear()
+    live = instrument_settings("gold_d1")["live"]                   # como nas fases 1 a 3: ativo sem nenhum modelo
+    monkeypatch.setitem(live, "direction_model", False)
+    monkeypatch.setitem(live, "candle_model", "")
+    engine = sqlalchemy.create_engine(f"sqlite:///{(tmp_path / 'app.db').as_posix()}")
+    bronze.ensure_table(engine, "bronze_gold_d1")
+    bronze.upsert(engine, "bronze_gold_d1", daily_candles("2025-01-01", "2026-12-11"), "GOLD", "D1")
+    with TestClient(create_app(start_feed=False, model=fake_model(), engine=engine)) as client:
+        meta = client.get("/api/meta?instrumento=gold_d1").json()
+        assert (meta["symbol"], meta["timeframe"], meta["timeframe_minutes"]) == ("GOLD", "D1", 1440)
+        assert [i["nome"] for i in meta["instrumentos"]] == ["ger40_h1", "btcusd_m5", "gold_d1"]
+        bars = client.get("/api/candles?instrumento=gold_d1").json()["candles"]
+        assert len(bars) == 500 and bars[-1]["time"] == "2026-12-11 00:00:00" and bars[-1]["ema"] and bars[-1]["sma"]
+        assert client.get("/api/structure?instrumento=gold_d1").status_code == 200
+        for route in ("performance", "shape_performance"):
+            assert client.get(f"/api/{route}?instrumento=gold_d1").json()["disabled"] is True

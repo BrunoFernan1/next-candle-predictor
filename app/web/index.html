@@ -155,6 +155,7 @@
       <section class="card sc-card" id="score-dir" aria-label="Nota do modelo de direção"></section>
       <section class="card sc-card" id="score-shape" aria-label="Nota do modelo das faixas de preço"></section>
     </div>
+    <p class="card sc-none" id="score-none" hidden>Este ativo ainda não tem modelos. A nota aparece aqui quando houver previsões.</p>
 
     <details class="card perf-more" id="perf-more">
     <summary>Detalhes técnicos <small>log-loss, pinball, intervalos, calibração, faixas de cobertura, conferência ao vivo e MLflow</small></summary>
@@ -184,7 +185,7 @@
       </section>
 
       <section class="card">
-        <div class="card-head"><h2>Métricas por horizonte <span data-info="Log-loss: menor é melhor; 0,6931 = chute de 50%. Diferença = modelo − linha de base (negativo = modelo melhor), com intervalo de 95% por bootstrap de semanas, que só existe com 2 semanas ou mais. Com poucas semanas o intervalo é largo."></span></h2>
+        <div class="card-head"><h2>Métricas por horizonte <span data-info="Log-loss: menor é melhor; 0,6931 = chute de 50%. Diferença = modelo − linha de base (negativo = modelo melhor), com intervalo de 95% por bootstrap de semanas (no diário, de meses), que só existe com 2 ou mais. Com poucas, o intervalo é largo."></span></h2>
           <span class="card-sub" id="perf-metrics-sub">—</span></div>
         <div class="table-wrap"><table class="grid-table" id="perf-metrics"></table></div>
       </section>
@@ -197,7 +198,7 @@
           <details class="table-view"><summary>Ver como tabela</summary><div class="table-wrap"><table class="grid-table" id="cal-table"></table></div></details>
         </section>
         <section class="card">
-          <div class="card-head"><h2>Faixas de cobertura <span data-info="Sinais = previsões com confiança acima do limiar da faixa (limiares definidos no treino). Pontos líquidos descontam o spread do candle. Breakeven = taxa de acerto que zera o resultado, calculada dos próprios dados. Paga o spread = o intervalo de 95% dos pontos líquidos (bootstrap por semanas) fica todo acima de zero (sim), todo abaixo (não) ou cruza o zero (sem certeza). Referência = mesmas métricas fora da amostra no treino."></span></h2>
+          <div class="card-head"><h2>Faixas de cobertura <span data-info="Sinais = previsões com confiança acima do limiar da faixa (limiares definidos no treino). Pontos líquidos descontam o spread do candle e, no diário, o swap das noites. Breakeven = taxa de acerto que zera o resultado, calculada dos próprios dados. Paga o spread = o intervalo de 95% dos pontos líquidos (bootstrap por semanas ou meses) fica todo acima de zero (sim), todo abaixo (não) ou cruza o zero (sem certeza). Referência = mesmas métricas fora da amostra no treino."></span></h2>
             <span class="card-sub">acerto × breakeven</span></div>
           <div class="table-wrap"><table class="grid-table" id="perf-coverage"></table></div>
         </section>
@@ -218,7 +219,7 @@
         </div>
 
         <section class="card">
-          <div class="card-head"><h2>Métricas por saída <span data-info="Pinball: perda das faixas previstas (média dos quantis), em % do fechamento; menor é melhor. Diferença = modelo − linha de base (negativo = modelo melhor), com intervalo de 95% por bootstrap de semanas, que só existe com 2 semanas ou mais. Dentro da faixa deveria ficar perto de 80%. Erro e largura em pontos de preço."></span></h2>
+          <div class="card-head"><h2>Métricas por saída <span data-info="Pinball: perda das faixas previstas (média dos quantis), em % do fechamento; menor é melhor. Diferença = modelo − linha de base (negativo = modelo melhor), com intervalo de 95% por bootstrap de semanas (no diário, de meses), que só existe com 2 ou mais. Dentro da faixa deveria ficar perto de 80%. Erro e largura em pontos de preço."></span></h2>
             <span class="card-sub" id="sp-metrics-sub">—</span></div>
           <div class="table-wrap"><table class="grid-table" id="sp-metrics"></table></div>
         </section>

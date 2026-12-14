@@ -114,9 +114,10 @@
     ].map(([k, v, hint]) => `<div><dt${hint ? ` title="${hint}"` : ""}>${k}</dt><dd>${v}</dd></div>`).join("");
   }
 
-  function verdict(d, weeks) {
+  function verdict(d) {
+    const P = window.NCP.period(state.report);
     if (!d) return status("idle", "–", "sem dados");
-    if (d.p_valor === null) return status("idle", "–", `${weeks} semana: sem intervalo ainda`, "O bootstrap por semanas precisa de pelo menos 2 semanas.");
+    if (d.p_valor === null) return status("idle", "–", `1 ${P.one}: sem intervalo ainda`, `O bootstrap por ${P.many} precisa de pelo menos 2 ${P.many}.`);
     if (d.significativo_melhor) return status("good", "✓", "melhor (significativo)");
     if (d.significativo_pior) return status("bad", "✗", "pior (significativo)");
     return status("idle", "–", "sem diferença significativa");
@@ -131,17 +132,17 @@
       <th>Diferença [IC 95%]</th><th>Resultado</th><th>AUC</th><th>Brier</th><th>Acerto</th>
       <th title="${ref?.origem ?? ""}">Referência: modelo · base</th></tr></thead>`;
     if (!total) {
-      $("perf-metrics").innerHTML = head + `<tbody><tr><td colspan="10" class="sub">Ainda não há candles com resultado conhecido depois de ${dt(r.treinado_ate)}${state.source === "registrado" ? " entre as previsões registradas ao vivo" : ""}. O resultado de +n aparece quando o candle t+n fecha (na mesma semana).</td></tr></tbody>`;
+      $("perf-metrics").innerHTML = head + `<tbody><tr><td colspan="10" class="sub">Ainda não há candles com resultado conhecido depois de ${dt(r.treinado_ate)}${state.source === "registrado" ? " entre as previsões registradas ao vivo" : ""}. O resultado de +n aparece quando o candle t+n fecha${r.periodo === "mes" ? "" : " (na mesma semana)"}.</td></tr></tbody>`;
       return;
     }
     $("perf-metrics").innerHTML = head + "<tbody>" + horizons().map((n) => {
       const h = hs[n], m = h.modelo, b = h.linha_de_base, d = h.diferenca;
       const rm = ref?.metricas?.[`logloss_n${n}`], rb = ref?.metricas_linha_de_base?.[`logloss_n${n}`];
       if (!h.n) return `<tr><td>${hname(n)}</td><td>0</td><td colspan="8" class="sub">sem resultados ainda</td></tr>`;
-      return `<tr><td>${hname(n)}</td><td>${int(h.n)} <span class="ci">${h.semanas} sem.</span></td>
+      return `<tr><td>${hname(n)}</td><td>${int(h.n)} <span class="ci">${h.semanas} ${h.semanas === 1 ? window.NCP.period(r).one : window.NCP.period(r).short}</span></td>
         <td>${num(m.logloss, 5)}</td><td>${num(b.logloss, 5)}</td>
         <td>${signed(d.diff_media, 5)}${d.ic95_inf === null ? "" : `<span class="ci">[${signed(d.ic95_inf, 5)}; ${signed(d.ic95_sup, 5)}]</span>`}</td>
-        <td>${verdict(d, h.semanas)}</td><td>${num(m.auc, 3)}</td><td>${num(m.brier, 4)}</td><td>${pct(m.acerto)}</td>
+        <td>${verdict(d)}</td><td>${num(m.auc, 3)}</td><td>${num(m.brier, 4)}</td><td>${pct(m.acerto)}</td>
         <td class="sub">${num(rm, 5)} · ${num(rb, 5)}</td></tr>`;
     }).join("") + "</tbody>";
   }
@@ -219,7 +220,7 @@
     const hs = src().horizontes;
     const ref = r.referencia?.cobertura ?? [];
     const head = `<thead><tr><th>Horizonte</th><th title="fração das previsões mais confiantes">Faixa</th><th>Limiar</th><th>Sinais</th><th>Cobertura</th><th>Acerto</th>
-      <th>Breakeven</th><th>Pts líq. médio [IC 95%]</th><th>Paga o spread</th><th>Pts líq. total</th><th title="${r.referencia?.origem ?? ""}">Referência: acerto · pts médio</th></tr></thead>`;
+      <th>Breakeven</th><th>Pts líq. médio [IC 95%]</th><th>${r.custo === "spread_swap" ? "Paga spread e swap" : "Paga o spread"}</th><th>Pts líq. total</th><th title="${r.referencia?.origem ?? ""}">Referência: acerto · pts médio</th></tr></thead>`;
     const rows = horizons().map((n) => {
       const cov = hs[n]?.cobertura;
       if (!cov) return `<tr class="group"><td>${hname(n)}</td><td colspan="10" class="sub">sem resultados ainda</td></tr>`;

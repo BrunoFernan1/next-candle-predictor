@@ -1,4 +1,5 @@
-"""Linhas de base. Todas expõem fit(X, y, sample_weight) e predict_up(X) -> P(alta).
+"""Linhas de base. Todas expõem fit(X, y, sample_weight) e predict_up(X) -> P(alta). As regras simples também dizem todas
+as probabilidades que podem dar (`possible_probs`): o app avisa quando elas só apontam para um lado.
 
 Alvos com classes ou quantis (ncp.features.target) usam os modelos de `make_model(nome, alvo)`, que
 expõem predict_matrix(X) -> uma coluna por classe (P) ou por quantil (valor previsto). Modelos
@@ -8,9 +9,10 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.linear_model import QuantileRegressor
 
 from ncp.config import get_settings
-from ncp.features.target import AUX_LAST, AUX_MEAN, CLASSES, aux_hour_column
+from ncp.features.target import AUX_LAST, AUX_MEAN, CLASSES, aux_hour_column, aux_mean_column
 
 
 class ConstantRate:
@@ -22,6 +24,9 @@ class ConstantRate:
 
     def predict_up(self, X: pd.DataFrame) -> np.ndarray:
         return np.full(len(X), self.p_)
+
+    def possible_probs(self) -> list[float]:
+        return [self.p_]
 
 
 class Persistence:
@@ -35,6 +40,9 @@ class Persistence:
 
     def predict_up(self, X: pd.DataFrame) -> np.ndarray:
         return np.where(X["bullish"].to_numpy() == 1, self.p_up_, self.p_not_up_)
+
+    def possible_probs(self) -> list[float]:
+        return [self.p_up_, self.p_not_up_]
 
 
 class SklearnLike:
@@ -156,6 +164,42 @@ class LightGBMQuantiles:
         return np.sum([m.feature_importances_ for m in self.models_], axis=0)
 
 
+class ScaledLightGBM(LightGBMQuantiles):
+    """`correcao_media` (aprovado em 2026-12-14, GOLD D1): LightGBM de alvo / referência de amplitude até t, com a
+    previsão multiplicada de volta pela referência. Sem nenhuma árvore é igual ao ScaledQuantiles (o LightGBM parte do
+    quantil do treino), então as árvores só aprendem correções do método simples. A referência não é feature."""
+
+    def __init__(self, quantiles, reference: str, params: dict):
+        super().__init__(quantiles, params)
+        self.columns = [reference]
+
+    def fit(self, X: pd.DataFrame, y: np.ndarray, sample_weight: np.ndarray):
+        ref = X[self.columns[0]].to_numpy()
+        ok = ref > 0
+        return super().fit(X.drop(columns=self.columns)[ok], y[ok] / ref[ok], sample_weight[ok])
+
+    def predict_matrix(self, X: pd.DataFrame) -> np.ndarray:
+        return super().predict_matrix(X.drop(columns=self.columns)) * X[self.columns[0]].to_numpy()[:, None]
+
+
+class LinearQuantiles:
+    """`media_3_prazos` (aprovado em 2026-12-14, GOLD D1): regressão quantílica linear, sem penalidade, sobre as
+    amplitudes médias de alguns prazos (`mean_windows` do alvo; GOLD: 1, 5 e 20 dias). Ignora as features."""
+
+    def __init__(self, quantiles, columns: list[str]):
+        if not columns:
+            raise ValueError("media_3_prazos precisa de mean_windows no alvo")
+        self.quantiles, self.columns = quantiles, columns
+
+    def fit(self, X: pd.DataFrame, y: np.ndarray, sample_weight: np.ndarray):
+        self.models_ = [QuantileRegressor(quantile=q, alpha=0, solver="highs")
+                        .fit(X[self.columns], y, sample_weight=sample_weight) for q in self.quantiles]
+        return self
+
+    def predict_matrix(self, X: pd.DataFrame) -> np.ndarray:
+        return np.sort(np.column_stack([m.predict(X[self.columns]) for m in self.models_]), axis=1)
+
+
 def make_model(name: str, target=None, output=None):
     """Modelo `name` para o tipo do alvo (padrão: binário, o alvo do champion). `output`: a saída do
     alvo que o modelo prevê (a linha de base sazonal depende do horizonte)."""
@@ -174,7 +218,9 @@ def make_model(name: str, target=None, output=None):
                   "amplitude_anterior": lambda: ScaledQuantiles(q, AUX_LAST),
                   "amplitude_media": lambda: ScaledQuantiles(q, AUX_MEAN),
                   "amplitude_hora": lambda: ScaledQuantiles(q, aux_hour_column(target.horizon_of(output))),
-                  "lightgbm": lambda: LightGBMQuantiles(q, params["lightgbm"])}
+                  "lightgbm": lambda: LightGBMQuantiles(q, params["lightgbm"]),
+                  "media_3_prazos": lambda: LinearQuantiles(q, [aux_mean_column(w) for w in target.mean_windows]),
+                  "correcao_media": lambda: ScaledLightGBM(q, AUX_MEAN, params["correcao_media"])}
         if name == "amplitude_hora" and not target.seasonal_days:
             raise ValueError(f"{target.name}: amplitude_hora precisa de seasonal_window_days no alvo")
         if name in models:

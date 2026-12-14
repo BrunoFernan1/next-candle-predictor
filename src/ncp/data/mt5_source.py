@@ -14,6 +14,7 @@ TIMEFRAMES = {
     "M15": mt5.TIMEFRAME_M15,
     "M30": mt5.TIMEFRAME_M30,
     "H1": mt5.TIMEFRAME_H1,
+    "D1": mt5.TIMEFRAME_D1,
 }
 
 RATE_COLUMNS = ["datetime", "open", "high", "low", "close", "tick_volume", "spread", "real_volume"]
@@ -47,6 +48,12 @@ def fetch_recent_candles(symbol: str, timeframe: str, count: int) -> pd.DataFram
     df = pd.DataFrame(rates)
     df["datetime"] = pd.to_datetime(df["time"], unit="s")
     return df[RATE_COLUMNS]
+
+
+def terminal_connected() -> bool:
+    """O terminal está conectado à corretora? (sem conexão, o último candle pode estar incompleto)"""
+    info = mt5.terminal_info()
+    return info is not None and bool(info.connected)
 
 
 def last_tick_time(symbol: str) -> pd.Timestamp | None:

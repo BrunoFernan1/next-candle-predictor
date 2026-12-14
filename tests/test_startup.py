@@ -85,7 +85,7 @@ def test_server_reports_every_startup_step(engine, tmp_path):
     assert st["porta"] == 8000 and st["etapa"] == "Iniciando o servidor web…"
     assert st["concluidas"][1] == "MLflow desligado: usando as cópias locais dos modelos"
     assert st["concluidas"][2] == "Ger40 H1 · direção v9"
-    assert st["concluidas"][-1] == "BTCUSD M5 · histórico lido"
+    assert "BTCUSD M5 · histórico lido" in st["concluidas"] and st["concluidas"][-1] == "GOLD D1 · histórico lido"
 
 
 def test_server_startup_failure_is_reported(engine, tmp_path, monkeypatch):

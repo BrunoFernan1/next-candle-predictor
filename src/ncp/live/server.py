@@ -106,7 +106,8 @@ def model_info(model: LiveModel | None, error: str | None, disabled: bool = Fals
     if model is None:
         return {"ok": False, "error": error} | ({"disabled": True} if disabled else {})
     return {"ok": True, "version": model.version, "source": model.source, "proven_edge": model.proven_edge,
-            "trained_until": model.trained_until, "warnings": model.warnings, "utility": utility_of(model.reference)}
+            "trained_until": model.trained_until, "warnings": model.warnings, "utility": utility_of(model.reference),
+            "simple_rule": model.simple_rule, "always": model.always}
 
 
 def candle_model_info(model: LiveCandleModel | None, error: str | None, disabled: bool = False) -> dict:
@@ -115,7 +116,7 @@ def candle_model_info(model: LiveCandleModel | None, error: str | None, disabled
     return {"ok": True, "version": model.version, "source": model.source, "proven_edge": model.proven_edge,
             "trained_until": model.trained_until, "target": model.target, "outputs": model.outputs,
             "approved_outputs": model.approved_outputs, "horizons": model.horizons,
-            "quantiles": model.quantiles, "warnings": model.warnings}
+            "quantiles": model.quantiles, "warnings": model.warnings, "by_mean": model.by_mean}
 
 
 def instrument_label(name: str) -> dict:

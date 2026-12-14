@@ -128,7 +128,7 @@ def test_performance_tab_opens_with_the_grades_and_keeps_the_jargon_in_the_detai
         assert moved in details and moved not in front
     for jargon in ("log-loss", "pinball", "AUC", "Brier", "bootstrap", "breakeven", "holdout", "quantil "):
         assert jargon not in front and jargon not in score, jargon                       # a nota fala a língua do usuário
-    for words in ("Indo bem", "Atenção", "Indo mal", "Sem certeza", "Semana a semana"):
+    for words in ("Indo bem", "Atenção", "Indo mal", "Sem certeza"):
         assert words in score
     assert "--h: clamp(150px" in css                                                     # colunas altas (pedido do usuário)
 
@@ -139,3 +139,12 @@ def test_model_in_use_comes_first_in_the_details_and_the_accumulated_chart_is_go
     direction, shape = html[html.index('id="perf-dir"'):html.index('id="perf-shape"')], html[html.index('id="perf-shape"'):]
     assert direction.index('id="perf-facts"') < direction.index('id="perf-metrics"')
     assert shape.index('id="sp-facts"') < shape.index('id="sp-hfilter"') < shape.index('id="sp-metrics"')   # acima do filtro de candle
+
+
+def test_simple_direction_rule_has_no_arrows_and_daily_reports_speak_of_months():
+    app, score, common = ((WEB_DIR / f).read_text(encoding="utf-8") for f in ("app.js", "score.js", "common.js"))
+    assert "layers.dir && !simpleRule() ? state.predByTime" in app            # sem setas no gráfico
+    assert "!simpleRule() && h.band !== null" in app                         # nem contorno da faixa mais confiante
+    assert "só para acompanhar" in app and "sempre prevê ${m.always}" in app
+    assert "Mês a mês" in common and "Semana a semana" in common and "period(r)" in score
+    assert "o spread e o swap" in score

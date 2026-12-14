@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 import sqlalchemy
 
-from ncp.features.target import TargetSpec, target_column
+from ncp.features.target import SESSIONS, TargetSpec, horizon_rule, target_column
 
 STATUS_PENDING, STATUS_DONE, STATUS_NO_TARGET = "pendente", "resolvido", "sem_target"
 
@@ -39,7 +39,10 @@ def friday_close(bronze_df: pd.DataFrame, step: pd.Timedelta) -> FridayClose | N
 
 def friday_close_of_table(engine: sqlalchemy.Engine, table: str, step: pd.Timedelta) -> FridayClose | None:
     """friday_close lendo da bronze só os candles de sexta (no SQL): no BTCUSD M5, 0,5 s em vez dos 5,7 s da bronze
-    inteira (medido em 2026-12-11). Mesmo resultado (as datas são gravadas como 'AAAA-MM-DD HH:MM:SS')."""
+    inteira (medido em 2026-12-11). Mesmo resultado (as datas são gravadas como 'AAAA-MM-DD HH:MM:SS'). None na regra
+    `pregoes_seguidos` (GOLD D1): lá a previsão de sexta vale para a semana seguinte e nada é ocultado."""
+    if horizon_rule() == SESSIONS:
+        return None
     df = pd.read_sql(f"SELECT datetime FROM {table} WHERE strftime('%w', datetime) = '5'", engine)
     return friday_close(df, step)
 

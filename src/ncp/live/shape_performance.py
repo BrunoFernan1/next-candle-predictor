@@ -18,11 +18,12 @@ from ncp.features.build import groups_of
 from ncp.features.target import output_label, target_column, target_spec
 from ncp.live import candle_predictions, scorecard
 from ncp.live.model_loader import LiveCandleModel
-from ncp.live.performance import MIN_WEEKS, NAIVE_BASELINES, baseline_data, cached_baselines, clean, oos_data
+from ncp.live.performance import (MIN_WEEKS, NAIVE_BASELINES, baseline_data, cached_baselines, clean, oos_data,
+                                  period_name)
 from ncp.training.dataset import model_features, purge_candles
 from ncp.training.metrics import block_bootstrap_diff, pinball, quantile_metrics
 from ncp.training.pyfunc_model import shape_column
-from ncp.training.run_baselines import fit_model, model_columns, scheme_from_name, week_block
+from ncp.training.run_baselines import fit_model, model_columns, periods, scheme_from_name, week_block
 
 SOURCES = ("reconstruido", "registrado")
 
@@ -139,10 +140,11 @@ def candle_reports(losses: pd.DataFrame, reports: dict, horizons, settings) -> d
 
 
 def weekly(losses: pd.DataFrame) -> list[dict]:
-    """Cada semana ISOLADA, com todas as saídas mostradas: dentro da faixa e ganho sobre o método simples."""
+    """Cada semana (mês no GOLD D1) ISOLADA, com todas as saídas mostradas: dentro da faixa e ganho sobre o método
+    simples."""
     if not len(losses):
         return []
-    weeks = pd.to_datetime(losses["datetime"]).dt.to_period("W-SUN")
+    weeks = periods(losses["datetime"])
     return [{"semana": w.start_time.strftime("%Y-%m-%d"), "n": int(g["datetime"].nunique()),
              "dentro": float(g["dentro"].mean()), "ganho": gain(g)} for w, g in losses.groupby(weeks)]
 
@@ -186,6 +188,7 @@ def compute(model: LiveCandleModel, engine=None, data: pd.DataFrame | None = Non
     report = {
         "versao": model.version, "treinado_ate": model.trained_until, "receita": model.recipe,
         "vantagem_comprovada": model.proven_edge, "linha_de_base": perf["candle_baseline"],
+        "periodo": period_name(), "criterio_media": model.by_mean,
         "calibracao_periodo": model.tags.get("calibracao_periodo"), "alvo": model.target,
         "saidas": [{"saida": o, "rotulo": output_label(o), "componente": o.rpartition("_")[0],
                     "n": int(o.rpartition("_")[2]), "aprovada": o in model.approved_outputs} for o in model.outputs],

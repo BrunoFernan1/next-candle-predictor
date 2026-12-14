@@ -104,3 +104,26 @@ def test_quality_report_flags_bad_ohlc():
     rep = quality_report(df)
     assert rep["ohlc_inconsistentes"] == 1
     assert rep["datetimes_duplicados"] == 0
+
+
+def test_daily_report_lists_weekdays_without_a_candle():
+    days = pd.bdate_range("2025-12-22", "2026-01-05").drop([pd.Timestamp("2025-12-25"), pd.Timestamp("2026-01-01")])
+    rep = quality_report(make_candles(days), 24)
+    assert [d.strftime("%Y-%m-%d") for d in rep["dias_uteis_sem_candle"]] == ["2025-12-25", "2026-01-01"]
+    assert "dias_uteis_sem_candle" not in quality_report(make_candles(days), 1)
+
+
+def test_merge_sundays_edges():
+    from ncp.data.sundays import merge_sundays
+
+    df = make_candles(pd.to_datetime(["2026-10-23", "2026-10-25", "2026-10-26", "2026-10-27"]))
+    df["open"], df["high"], df["low"], df["close"] = [10., 20, 21, 30], [12., 25, 24, 33], [9., 19, 15, 29], [11., 22, 23, 31]
+    out = merge_sundays(df)
+    assert list(out["datetime"].dt.day) == [23, 26, 27]
+    assert out.loc[1, ["open", "high", "low", "close"]].tolist() == [20, 25, 15, 23]
+    assert out.loc[1, "tick_volume"] == df["tick_volume"].iloc[1:3].sum()
+    assert list(merge_sundays(df.iloc[:2])["datetime"].dt.day) == [23]                        # domingo fechado, segunda não
+    assert list(merge_sundays(df.iloc[:2], forming=True)["datetime"].dt.day) == [23, 26]
+    assert list(merge_sundays(df.iloc[2:])["datetime"].dt.day) == [27]                        # domingo pode ter ficado fora
+    pd.testing.assert_frame_equal(merge_sundays(out), out)                                    # já somado: nada muda
+    assert merge_sundays(df.iloc[:0]).empty

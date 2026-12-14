@@ -13,6 +13,16 @@ window.NCP = (() => {
     dt: (s) => { if (!s) return "—"; const [d, t] = s.split(" "); const [Y, M, D] = d.split("-"); return `${D}/${M}/${Y}${t ? " " + t.slice(0, 5) : ""}`; },
   };
 
+  // período dos relatórios da guia Desempenho (campo `periodo`): semana ou, no diário, mês
+  const MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+  const PERIODS = {
+    semana: { one: "semana", many: "semanas", short: "sem.", title: "Semana a semana", of: "da semana", last: "das últimas", few: "Poucas semanas",
+      tick: (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`, name: (iso) => `Semana de ${iso.slice(8, 10)}/${iso.slice(5, 7)}` },
+    mes: { one: "mês", many: "meses", short: "meses", title: "Mês a mês", of: "do mês", last: "dos últimos", few: "Poucos meses",
+      tick: (iso) => MONTHS[Number(iso.slice(5, 7)) - 1].slice(0, 3), name: (iso) => `${MONTHS[Number(iso.slice(5, 7)) - 1]} de ${iso.slice(0, 4)}` },
+  };
+  const period = (r) => PERIODS[r?.periodo] ?? PERIODS.semana;
+
   // Erro de script antes de a página terminar de iniciar vira aviso na faixa "agora", nunca uma página vazia e muda
   // (ex.: um script antigo do cache do navegador junto com a página nova). Depois de iniciada, erros só vão ao console.
   let started = false;
@@ -118,5 +128,5 @@ window.NCP = (() => {
 
   const boot = () => { hydrateInfo(); hoverTips(); sideNav(); };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();
-  return { esc, fmt, info, hydrateInfo, popover, crosshairTip, ready };
+  return { esc, fmt, info, hydrateInfo, period, popover, crosshairTip, ready };
 })();

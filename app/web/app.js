@@ -26,7 +26,14 @@
   const fmtStr = (s, withYear) => fmtTs(toTs(s), withYear);
   const hm = (ts) => { const d = new Date(ts * 1000); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
   const tfMinutes = () => state.meta?.timeframe_minutes ?? 60;
+  // candle diário: identificado só pela data (a hora é sempre 00:00)
+  const daily = () => tfMinutes() >= 1440;
+  const fmtCandle = (ts, withYear = false) => (daily() ? fmtTs(ts, withYear).split(" ")[0] : fmtTs(ts, withYear));
+  const fmtCandleStr = (s, withYear) => fmtCandle(toTs(s), withYear);
+  const candleOf = (when) => `candle ${daily() ? "de" : "das"} ${when}`;
   const fmtMinutes = (m) => (m % 60 === 0 ? `${m / 60}h` : m > 60 ? `${Math.floor(m / 60)}h${pad(m % 60)}` : `${m}min`);
+  // distância do candle t+n: no diário em pregões (o próximo depois de sexta é segunda), nos outros em tempo
+  const stepLabel = (n) => (daily() ? `${n} ${n === 1 ? "pregão" : "pregões"}` : fmtMinutes(n * tfMinutes()));
   const STATUS = {
     acerto: { glyph: "✓", cls: "good", label: "acerto" },
     erro: { glyph: "✗", cls: "bad", label: "erro" },
@@ -44,6 +51,8 @@
 
   const state = { meta: null, status: null, bars: new Map(), avg: new Map(), times: [], predictions: [], predByTime: new Map(),
     clockOffset: null, ws: "connecting", nextClose: null, restart: null };
+  // direção dada por uma regra simples (nenhum modelo treinado venceu; GOLD D1): aparece no painel, sem setas no gráfico
+  const simpleRule = () => Boolean(state.status?.model?.simple_rule);
 
   // ------------------------------------------------------------------ gráfico
   const chart = LWC.createChart($("chart"), {
@@ -54,7 +63,7 @@
       vertLine: { color: C.axis, labelBackgroundColor: "#383835" }, horzLine: { color: C.axis, labelBackgroundColor: "#383835" } },
     rightPriceScale: { borderColor: C.axis, scaleMargins: { top: 0.08, bottom: 0.06 } },
     timeScale: { borderColor: C.axis, timeVisible: true, secondsVisible: false, rightOffset: 6, barSpacing: 9 },
-    localization: { locale: "pt-BR", timeFormatter: (t) => fmtTs(t, true), priceFormatter: (p) => nf2.format(p) },
+    localization: { locale: "pt-BR", timeFormatter: (t) => fmtCandle(t, true), priceFormatter: (p) => nf2.format(p) },
   });
   const candles = chart.addSeries(LWC.CandlestickSeries, {
     upColor: C.up, downColor: C.down, borderUpColor: C.up, borderDownColor: C.down, wickUpColor: C.up, wickDownColor: C.down,
@@ -111,14 +120,14 @@
     const i = state.times.indexOf(time), prev = i > 0 ? state.bars.get(state.times[i - 1]) : null;
     const chg = prev ? (b.close / prev.close - 1) * 100 : null;
     const chgTxt = chg === null ? "" : `${chg >= 0 ? "+" : "−"}${Math.abs(chg).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
-    let h = `<div class="tip-head"><span>${fmtTs(time, true)}</span><span class="tip-chg">${chgTxt}</span></div>
+    let h = `<div class="tip-head"><span>${fmtCandle(time, true)}</span><span class="tip-chg">${chgTxt}</span></div>
       <div class="tip-ohlc"><span><b>${nf2.format(b.open)}</b>abertura</span><span><b>${nf2.format(b.high)}</b>máxima</span>
       <span><b>${nf2.format(b.low)}</b>mínima</span><span><b>${nf2.format(b.close)}</b>fechamento</span></div>`;
     const av = state.avg.get(time), ma = state.meta?.moving_averages;
     const avRows = ma && av ? ["ema", "sma"].filter((k) => avg.on.has(k) && av[k] != null)
       .map((k) => `<span><i class="k-line${k === "sma" ? " sma" : ""}"></i>${k.toUpperCase()}${ma[k]} <b>${nf2.format(av[k])}</b></span>`) : [];
     if (avRows.length) h += `<div class="tip-avg">${avRows.join("")}</div>`;
-    const p = layers.dir ? state.predByTime.get(time) : null;
+    const p = layers.dir && !simpleRule() ? state.predByTime.get(time) : null;
     if (p) h += section(`Direção prevista neste candle (v${p.model_version})`, p.horizons.map((x) => {
       const up = x.prob_up > 0.5, st = statusOf(x);
       return `<div class="tip-row"><span class="tip-k">+${x.n}</span><span class="h-arrow ${up ? "up" : "down"}">${up ? "▲" : "▼"}</span>`
@@ -150,7 +159,7 @@
     document.querySelectorAll("input[data-s]").forEach((x) => { x.checked = shape.on.has(x.dataset.s); });
     document.querySelectorAll("input[data-ma]").forEach((x) => { x.checked = avg.on.has(x.dataset.ma); });
     for (const k of ["ema", "sma"]) avgLines[k].applyOptions({ visible: avg.on.has(k) });
-    const n = Number(layers.dir) + avg.on.size + struct.on.size + shape.on.size;
+    const n = Number(layers.dir && !simpleRule()) + avg.on.size + struct.on.size + shape.on.size;
     $("layers-btn").dataset.count = n;
   }
   document.querySelectorAll("input[data-layer]").forEach((x) => x.addEventListener("change", () => {
@@ -307,6 +316,8 @@
 
   // ------------------------------------------------------------------ direção
   const topBand = () => Math.min(...(state.meta?.coverage_bands ?? [0.1]));
+  // faixa mais confiante (contorno na tabela e seta no gráfico): não existe quando a direção é uma regra simples (GOLD D1)
+  const isTop = (h) => !simpleRule() && h.band !== null && h.band !== undefined && h.band <= topBand() + 1e-9;
   function setPredictions(list) {
     state.predictions = list;
     state.predByTime = new Map(list.map((p) => [toTs(p.candle_datetime), p]));
@@ -317,7 +328,7 @@
   function renderMarkers() {
     const ms = [];
     if (layers.dir) for (const p of state.predictions) {
-      const top = p.horizons.filter((h) => h.band !== null && h.band <= topBand() + 1e-9);
+      const top = p.horizons.filter(isTop);
       if (!top.length) continue;
       const dirs = new Set(top.map((h) => h.prob_up > 0.5));
       const statuses = new Set(top.map((h) => h.status));
@@ -336,6 +347,8 @@
   // distância até o fechamento ao passar o mouse (NCP.hoverTips). Colunas de um modelo que o ativo não tem: ocultas.
   // Rodapé: veredito de cada modelo, sempre visível (detalhes no ⓘ).
   function dirVerdict(m) {
+    if (m.simple_rule) return { cls: "warn", icon: "⚠", head: `só para acompanhar${m.always ? ` (sempre prevê ${m.always})` : ""}`,
+      text: `Regra simples, porque nenhum modelo treinado foi melhor nos testes.${m.always ? ` Acerta o mesmo que apostar sempre em ${m.always}.` : ""} Sem setas no gráfico.` };
     const u = m.utility, hs = (u?.horizontes ?? []).filter((h) => h.acerto !== null && h.breakeven !== null);
     const span = (k) => { const v = hs.map((h) => h[k]); const a = Math.min(...v), b = Math.max(...v);
       return Math.abs(a - b) < 5e-4 ? pct(a) : `${nf1.format(a * 100)}–${pct(b)}`; };
@@ -349,7 +362,8 @@
   }
   function shapeVerdict(m) {
     const outs = m.outputs ?? [], approved = m.approved_outputs ?? outs, missing = outs.filter((o) => !approved.includes(o));
-    if (m.proven_edge) return { cls: "good", icon: "✓", head: "vantagem comprovada", text: "Venceu as linhas de base no holdout." };
+    if (m.proven_edge) return { cls: "good", icon: "✓", head: "vantagem comprovada",
+      text: m.by_mean ? `Na média das ${outs.length} saídas, errou menos que os métodos simples no holdout.` : "Venceu as linhas de base no holdout." };
     if (missing.length < outs.length) return { cls: "good", icon: "✓", head: "vantagem comprovada nas mostradas",
       text: `Só as saídas mostradas venceram as linhas de base (fora: ${missing.join(", ")}).` };
     return { cls: "warn", icon: "⚠", head: "sem vantagem comprovada", text: "Não venceu as linhas de base." };
@@ -381,7 +395,7 @@
       const reason = s?.mt5_ok && failed.length ? `Modelo indisponível. ${failed.join(" · ")}` : noPrediction();
       const last = [state.predictions[state.predictions.length - 1], shape.list[shape.list.length - 1]]
         .filter(Boolean).map((p) => p.candle_datetime).sort().pop();
-      body.innerHTML = emptyState(esc(reason), last ? `Última previsão: candle das ${fmtStr(last)}.` : "");
+      body.innerHTML = emptyState(esc(reason), last ? `Última previsão: ${candleOf(fmtCandleStr(last))}.` : "");
       return;
     }
     const ref = (dir ?? shp).candle_datetime, close = state.bars.get(toTs(ref))?.close ?? shp?.close;
@@ -393,7 +407,7 @@
     const dirCell = (n) => {
       const h = dir?.horizons.find((x) => x.n === n);
       if (!h) return na(dirMissing);
-      const up = h.prob_up > 0.5, inBand = h.band !== null && h.band !== undefined, top = inBand && h.band <= topBand() + 1e-9;
+      const up = h.prob_up > 0.5, top = isTop(h);
       const t = `${pct(up ? h.prob_up : 1 - h.prob_up)} de chance de fechar ${up ? "acima" : "abaixo"} de ${close ? nf2.format(close) : "o fechamento atual"}`
         + (top ? " · entre as mais confiantes (seta no gráfico)." : ".");
       return `<td class="dir${top ? " top" : ""}" ${tip(t)}><span class="v"><span class="h-arrow ${up ? "up" : "down"}">${up ? "▲" : "▼"}</span>${pct(up ? h.prob_up : 1 - h.prob_up)}</span></td>`;
@@ -413,7 +427,7 @@
     };
     const head = `<tr><th></th>${showDir ? "<th>Direção<small>chance</small></th>" : ""}${showShape
       ? "<th>Máxima<small>preço</small></th><th>Mínima<small>preço</small></th><th>Amplitude<small>pts</small></th>" : ""}</tr>`;
-    const rows = ns.map((n) => `<tr><th scope="row">${n === 1 ? "Próximo" : `+${n}`}<small>${fmtMinutes(n * tfMinutes())}</small></th>`
+    const rows = ns.map((n) => `<tr><th scope="row">${n === 1 ? "Próximo" : `+${n}`}<small>${stepLabel(n)}</small></th>`
       + (showDir ? dirCell(n) : "") + (showShape ? levelCell("maxima", n) + levelCell("minima", n) + ampCell(n) : "") + "</tr>").join("");
     body.innerHTML = `<table class="pred-table"><thead>${head}</thead><tbody>${rows}</tbody></table>`;
   }
@@ -435,7 +449,7 @@
   const SHAPE_COMPS = ["maxima", "minima", "amplitude"];
   const byCandle = (list) => { const m = new Map(); for (const p of list) m.set(p.candle_datetime, p); return m; };
   const shapeResolved = (o) => usable(o) && o.status === "resolvido" && o.real_pct !== null && o.real_pct !== undefined;
-  const horizonLabel = (n) => `${n === 1 ? "Próximo" : `+${n}`}<small>${fmtMinutes(n * tfMinutes())}</small>`;
+  const horizonLabel = (n) => `${n === 1 ? "Próximo" : `+${n}`}<small>${stepLabel(n)}</small>`;
   function visibleModels() {
     const s = state.status;
     return { showDir: !s?.model?.disabled, showShape: !s?.candle_model?.disabled };
@@ -459,7 +473,7 @@
     const cell = (hits) => {           // hits = [{t, ok}] do mais recente para o mais antigo
       if (!hits.length) return `<td class="na" ${tip("Nenhuma previsão apurada ainda.")}>—</td>`;
       const k = hits.filter((x) => x.ok).length, m = hits.length;
-      const t = `${k} de ${m} acertos · candles de ${fmtStr(hits[m - 1].t)} a ${fmtStr(hits[0].t)}`
+      const t = `${k} de ${m} acertos · candles de ${fmtCandleStr(hits[m - 1].t)} a ${fmtCandleStr(hits[0].t)}`
         + (m < HIT_WINDOW ? ` (só ${m} apuradas até agora).` : ".");
       return `<td ${tip(t)}>${Math.round((k / m) * 100)}% <small>(${k}/${m})</small></td>`;
     };
@@ -480,6 +494,7 @@
   // o log começa sempre fechado (pedido do usuário): abre e fecha só durante a visita
   function renderLog() {
     const { showDir, showShape } = visibleModels();
+    $("log-card").hidden = !showDir && !showShape;
     const dirs = byCandle(showDir ? state.predictions : []), shapes = byCandle(showShape ? shape.list : []);
     const times = [...new Set([...dirs.keys(), ...shapes.keys()])].sort().reverse().slice(0, LOG_ROWS);
     const ns = horizonsIn(times.map((t) => dirs.get(t)).filter(Boolean), times.map((t) => shapes.get(t)).filter(Boolean));
@@ -498,7 +513,7 @@
     const dirCell = (p, n, g0) => {
       const h = p?.horizons.find((x) => x.n === n);
       if (!h) return na("Sem previsão de direção para este candle.", g0);
-      const up = h.prob_up > 0.5, st = statusOf(h), top = h.band !== null && h.band !== undefined && h.band <= topBand() + 1e-9;
+      const up = h.prob_up > 0.5, st = statusOf(h), top = isTop(h);
       const t = `${pct(up ? h.prob_up : 1 - h.prob_up)} de chance de ${up ? "alta" : "baixa"} · ${st.label}${top ? " · entre as mais confiantes (ganhou seta no gráfico)" : ""}.`;
       return `<td class="${g0 ? "g0" : ""}" ${tip(t)}><span class="cell${top ? " top" : ""}"><span class="arr ${up ? "up" : "down"}">${up ? "▲" : "▼"}</span><span class="pct">${Math.round((up ? h.prob_up : 1 - h.prob_up) * 100)}</span>${glyph(st)}</span></td>`;
     };
@@ -519,7 +534,7 @@
     $("log-body").innerHTML = times.map((t) => {
       const d = dirs.get(t), s = shapes.get(t);
       const cells = ns.map((n) => comps.map((c, i) => (c === "dir" ? dirCell(d, n, i === 0) : shapeCell(s, c, n, i === 0))).join("")).join("");
-      return `<tr data-t="${toTs(t)}"><td class="c-candle" title="Clique para ver no gráfico">${fmtStr(t)}</td>${cells}</tr>`;
+      return `<tr data-t="${toTs(t)}"><td class="c-candle" title="Clique para ver no gráfico">${fmtCandleStr(t)}</td>${cells}</tr>`;
     }).join("");
   }
   $("log-body").addEventListener("click", (e) => {
@@ -533,20 +548,24 @@
   function renderNow() {
     const s = state.status, el = $("now");
     let cls = "", main = "", sub = "", clock = "";
+    const noModels = s?.model?.disabled && s?.candle_model?.disabled ? "Este ativo ainda não tem previsões." : "";
+    const current = [s?.latest_prediction, s?.latest_candle_prediction].some((p) => p && p.candle_datetime === s.last_closed);
+    const note = s?.prediction_note ?? s?.candle_note;
+    const using = () => `Previsões com o ${candleOf(daily() ? fmtCandleStr(s.last_closed) : hm(toTs(s.last_closed)))}.`;
     state.nextClose = null;
     if (state.ws === "down") { cls = "bad"; main = "Sem conexão com o app"; sub = "Tentando reconectar… Nenhuma previsão até voltar."; }
     else if (!s) { main = "Conectando ao app…"; }
     else if (!s.mt5_ok) { cls = "bad"; main = "MT5 indisponível"; sub = `${s.mt5_error ?? "sem conexão"}. Nenhuma previsão até reconectar.`; }
     else if (!s.market_open) {
       cls = "idle"; main = "Mercado fechado";
-      sub = s.last_closed ? `Último candle fechado: ${fmtStr(s.last_closed)}.` : "";
+      // diário: a previsão da sexta sai com o mercado fechado e vale para a semana seguinte
+      sub = daily() && current ? using()
+        : [s.last_closed && `Último candle fechado: ${fmtCandleStr(s.last_closed)}.`, noModels || (daily() && note)].filter(Boolean).join(" ");
     } else {
-      const lp = s.latest_prediction, lc = s.latest_candle_prediction;
-      const current = [lp, lc].some((p) => p && p.candle_datetime === s.last_closed);
       if (s.forming) state.nextClose = toTs(s.forming.time) + tfMinutes() * 60;
       main = state.nextClose ? `Próximo fechamento às ${hm(state.nextClose)}` : "Aguardando o candle em formação…";
-      const note = s.prediction_note ?? s.candle_note;
-      if (current && s.last_closed) sub = `Previsões com o candle das ${hm(toTs(s.last_closed))}.`;
+      if (current && s.last_closed) sub = using();
+      else if (noModels) sub = noModels;
       else { cls = "warn"; sub = note ?? "Sem previsão para o último candle fechado."; }
       clock = `<span class="now-count tabular" id="now-count">${countdown()}</span>`;
     }
@@ -642,6 +661,8 @@
   function applyStatus(s) {
     state.status = s;
     if (s.server_now) state.clockOffset = toTs(s.server_now) * 1000 - Date.now();
+    document.querySelector('input[data-layer="dir"]').closest("label").hidden = simpleRule();   // sem setas: sem a camada
+    syncLayerInputs();
     renderStatus();
     renderNow();
     renderShape();   // também redesenha o bloco Previsão
@@ -687,6 +708,7 @@
     $("timeframe").textContent = meta.timeframe;
     document.title = `Next Candle · ${label}`;
     $("chart").setAttribute("aria-label", `Gráfico de candles do ${label}`);
+    chart.applyOptions({ timeScale: { timeVisible: !daily() } });
     const ma = meta.moving_averages;   // ausente só com um servidor de versão anterior (até reiniciar o app)
     if (ma) {
       $("ema-name").firstChild.textContent = `EMA${ma.ema}`;

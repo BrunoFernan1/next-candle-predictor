@@ -8,7 +8,11 @@ amostra dos K meses anteriores — os K meses antes do holdout são previstos do
 Dados depois de holdout_end ficam de fora (são da avaliação ao vivo).
 
 Aprovação (CLAUDE.md, Promoção): o modelo precisa vencer TODAS as linhas de base, com significância,
-em todas as saídas do alvo. Este estágio não registra modelo nenhum.
+em todas as saídas do alvo. Este estágio não registra modelo nenhum. Também é gravado o critério da média contra as
+linhas de base (tag `vence_linhas_de_base_media`, ncp.training.lab.beats_rivals_mean; fixado para o GOLD D1 em
+2026-12-14): perda MÉDIA das saídas significativamente menor que a de CADA uma e nenhuma saída significativamente pior.
+`significancia_candle.csv` repete a conta para cada candle previsto (média das saídas de t+n): é o que a nota da guia
+Desempenho mostra por candle (`winning_outputs`).
 
 Grupos de features (`--grupos barras` ou `--grupos barras+diario`; aprovado em 2026-10-25): o modelo usa o
 conjunto base + os grupos e é comparado ao CONTROLE (conjunto base), os dois treinados e calibrados do mesmo
@@ -30,7 +34,8 @@ from ncp.training.dataset import holdout_window, load_training_data, purge_candl
 from ncp.training.retrain import parse_recipe
 from ncp.training.run_baselines import (check_mlflow, evaluate, fit_predict, frame_loss, log_tables, mean_significance,
                                         prediction_frame)
-from ncp.training.lab import CONTROL, experiment_features, experiment_groups, significance_table, significantly_worse
+from ncp.training.lab import (CONTROL, beats_rivals_mean, experiment_features, experiment_groups, significance_table,
+                              significantly_worse)
 from ncp.training.splits import walk_forward_folds
 
 MODEL = "modelo"
@@ -76,7 +81,7 @@ def holdout_predictions(data: pd.DataFrame, target: TargetSpec, settings,
     def in_holdout(p):
         return p[p["datetime"] >= start].reset_index(drop=True)
 
-    preds = {MODEL: in_holdout(model), RAW: in_holdout(raw)}
+    preds = {MODEL: in_holdout(model)} | ({RAW: in_holdout(raw)} if calibrate else {})
     if groups:
         control = monthly_predictions(recipe, data, folds, experiment_features(data, []), target)
         if calibrate:
@@ -117,6 +122,29 @@ def group_verdict(preds: dict[str, pd.DataFrame], target: TargetSpec,
     return by_output, mean, approved
 
 
+def baselines_verdict(preds: dict[str, pd.DataFrame], rivals: list[str], target: TargetSpec,
+                      settings) -> tuple[pd.DataFrame, pd.DataFrame, bool]:
+    """Modelo x linhas de base: (diferença por saída, diferença da perda média, aprovado pelo critério da média)."""
+    alpha = settings["report"]["significance_level"]
+    by_output = significance_table(preds, MODEL, rivals, settings, target)
+    mean = mean_significance(preds, MODEL, rivals, settings, target)
+    verdict = beats_rivals_mean(mean, {MODEL: significantly_worse(by_output, alpha)}, alpha)
+    return by_output, mean[by_output.columns], bool(verdict["vence_linhas_de_base_media"].iloc[0])
+
+
+def candle_significance(preds: dict[str, pd.DataFrame], rivals: list[str], target: TargetSpec, settings) -> pd.DataFrame:
+    """Modelo x cada linha de base em cada candle previsto, pela média das saídas dele (horizonte = n)."""
+    return pd.concat([mean_significance(preds, MODEL, rivals, settings, target,
+                                        [o for o in target.outputs if target.horizon_of(o) == n], n)
+                      for n in target.horizons], ignore_index=True)
+
+
+def winning_outputs(by_candle: pd.DataFrame, target: TargetSpec) -> list[str]:
+    """Saídas dos candles em que o modelo venceu TODAS as linhas de base com significância (`candle_significance`)."""
+    ok = by_candle.groupby(by_candle["horizonte"].astype(int))["significativo"].all()
+    return [o for o in target.outputs if bool(ok.get(target.horizon_of(o), False))]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Holdout (UMA vez) de um alvo alternativo.")
     parser.add_argument("--alvo", required=True, help="alvo de [targets.<nome>]")
@@ -155,8 +183,9 @@ def main() -> None:
     preds, shifts = holdout_predictions(load_training_data(groups=groups, target=target), target, s, groups)
 
     results = {name: evaluate(p, s, target)[0] for name, p in preds.items()}
-    sig = significance_table(preds, MODEL, rivals, s, target)
-    sig_raw = significance_table(preds, MODEL, [RAW], s, target)
+    sig, sig_mean, approved_mean = baselines_verdict(preds, rivals, target, s)
+    sig_raw = significance_table(preds, MODEL, [RAW], s, target) if RAW in preds else pd.DataFrame()
+    by_candle = candle_significance(preds, rivals, target, s) if target.kind == "quantis" else pd.DataFrame()
     approved = bool(sig["significativo"].all())
     by_month = monthly_table(preds, rivals, target)
     tags, tables = {}, {}
@@ -172,15 +201,16 @@ def main() -> None:
     with mlflow.start_run(run_name=f"{run_name}_{datetime.now():%Y%m%d-%H%M}"):
         mlflow.set_tags({"stage": stage, "alvo": target.name, "receita": recipe,
                          "calibracao": f"{target.calibration_months or 0}m",
-                         "vence_todas_linhas_de_base": str(approved)} | tags)
+                         "vence_todas_linhas_de_base": str(approved),
+                         "vence_linhas_de_base_media": str(approved_mean)} | tags)
         mlflow.log_params({"holdout_inicio": str(start.date()), "holdout_fim": s["validation"]["holdout_end"],
                            "meses": preds[MODEL]["fold"].nunique(), "linhas_de_base": str(rivals),
                            "saidas": str(target.outputs)})
         mlflow.log_metrics(results[MODEL])
-        for other in [RAW] + rivals + ([CONTROL] if groups else []):
+        for other in [n for n in (RAW,) if n in preds] + rivals + ([CONTROL] if groups else []):
             mlflow.log_metrics({f"{other}.{k}": v for k, v in results[other].items()})
-        tables |= {"significancia.csv": sig, "significancia_calibracao.csv": sig_raw, "por_mes.csv": by_month,
-                   "previsoes_modelo.csv": preds[MODEL], "deslocamentos_calibracao.csv": shifts}
+        tables |= {"significancia.csv": sig, "significancia_media.csv": sig_mean, "significancia_candle.csv": by_candle,
+                   "significancia_calibracao.csv": sig_raw, "por_mes.csv": by_month, "previsoes_modelo.csv": preds[MODEL], "deslocamentos_calibracao.csv": shifts}
         log_tables({k: v for k, v in tables.items() if len(v)})
 
     pd.set_option("display.width", 200)
@@ -194,11 +224,14 @@ def main() -> None:
         print(calib.T.to_string(float_format=lambda v: f"{v:.3f}"))
     print("\n=== Holdout: modelo - linhas de base (negativo = modelo melhor; IC 95% por bootstrap de semanas) ===")
     print(sig.to_string(index=False, float_format=lambda v: f"{v:.5f}"))
-    print("\n=== Holdout: modelo calibrado - sem calibração ===")
-    print(sig_raw.to_string(index=False, float_format=lambda v: f"{v:.5f}"))
+    print(sig_mean.to_string(index=False, float_format=lambda v: f"{v:.5f}"))
+    if len(sig_raw):
+        print("\n=== Holdout: modelo calibrado - sem calibração ===")
+        print(sig_raw.to_string(index=False, float_format=lambda v: f"{v:.5f}"))
     print("\n=== Holdout: por mês ===")
     print(by_month.to_string(index=False, float_format=lambda v: f"{v:.5f}" if abs(v) < 1 else f"{v:.1f}"))
     print(f"\nVence todas as linhas de base com significância em todas as saídas: {approved}")
+    print(f"Vence todas as linhas de base na perda média, sem nenhuma saída significativamente pior: {approved_mean}")
     if groups:
         print(f"\n=== Holdout: modelo com {args.grupos} - controle (negativo = grupos ajudaram) ===")
         print(tables["significancia_controle.csv"].to_string(index=False, float_format=lambda v: f"{v:.5f}"))

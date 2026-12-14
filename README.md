@@ -1,6 +1,6 @@
 # Next Candle
 
-**Previsão dos próximos candles do Ger40 (H1) e do BTCUSD (M5), ao vivo, num gráfico de candlesticks.**
+**Previsão dos próximos candles do Ger40 (H1), do BTCUSD (M5) e do GOLD (diário), ao vivo, num gráfico de candlesticks.**
 
 Para os próximos 3 candles, o Next Candle mostra a direção provável (chance de alta ou de baixa), a máxima, a mínima e a amplitude,
 as três com uma faixa onde devem cair 8 em cada 10 candles. Usa o MetaTrader 5 **somente para leitura**: a decisão de operar é
@@ -58,8 +58,8 @@ sempre sua, manualmente no MT5.
 
 ## Resultados
 
-Validação sem olhar o futuro: walk-forward mensal e um **holdout fixo de 2026-04-01 a 2026-10-16**, usado uma única vez por
-modelo (detalhes em [Metodologia](#metodologia-de-validação)). Números das runs registradas no MLflow.
+Validação sem olhar o futuro: walk-forward mensal e um **holdout fixo de 2026-04-01 a 2026-10-16** (no GOLD, que só tem um
+candle por dia, de 2024-10-01 a 2026-10-16), usado uma única vez por modelo (detalhes em [Metodologia](#metodologia-de-validação)). Números das runs registradas no MLflow.
 
 | Instrumento | Modelo | Resultado no holdout |
 |---|---|---|
@@ -67,8 +67,10 @@ modelo (detalhes em [Metodologia](#metodologia-de-validação)). Números das ru
 | BTCUSD M5 | Formato do candle (`btcusd_m5_candle`) | Venceu as 4 linhas de base nas 9 saídas. Pinball média 0,02510 x 0,02602 da melhor linha de base. Faixa de 80% com 80,7–81,8% dentro. |
 | Ger40 H1 | Direção (`ger40_h1_direction`, RandomForest) | Sem vantagem comprovada sobre as linhas de base. Nas 10% previsões mais confiantes, acerto de 46,9–50,9% x breakeven de 50,8–51,6%. |
 | BTCUSD M5 | Direção (`btcusd_m5_direction`, RandomForest) | Venceu as linhas de base em log-loss (0,69218 x 0,69294), mas sem utilidade prática. Nas 10% mais confiantes, acerto de 53,1–56,2% x breakeven de 71–85% por causa do spread. |
+| GOLD D1 | Formato do candle (`gold_d1_candle`, regressão quantílica linear sobre as amplitudes médias de 1, 5 e 20 dias) | Venceu as 3 linhas de base na média das 9 saídas: pinball média 0,33690 x 0,34709 da melhor (−2,9%, p = 0,015); 6 das 9 saídas com significância sozinhas. Faixa de 80% com 77,1% dentro. |
+| GOLD D1 | Direção (`gold_d1_direction`, persistência) | Nenhum modelo treinado venceu as regras simples. A regra em uso sempre prevê alta: acerto de 54,4–55,5%, o mesmo que apostar sempre em alta, sem lucro comprovado depois do spread e do swap. No app ela não ganha setas no gráfico. |
 
-Conclusão: o **formato do candle** tem vantagem comprovada nos dois ativos. A **direção** fica no app só para acompanhar.
+Conclusão: o **formato do candle** tem vantagem comprovada nos três ativos. A **direção** fica no app só para acompanhar.
 
 ## Como funciona
 
@@ -110,7 +112,7 @@ flowchart LR
 ## Requisitos
 
 - **Windows** 10 ou 11: a biblioteca `MetaTrader5` só funciona no Windows.
-- **Terminal MetaTrader 5** aberto e conectado, com os símbolos `Ger40` e `BTCUSD`. Para carregar o histórico longo do M5,
+- **Terminal MetaTrader 5** aberto e conectado, com os símbolos `Ger40`, `BTCUSD` e `GOLD`. Para carregar o histórico longo do M5,
   ajuste "Máx. barras no gráfico" e reinicie o MT5.
 - **Python 3.13**.
 - Só CPU: o PyTorch é instalado na versão para CPU.
@@ -133,7 +135,7 @@ O `.env` guarda o endereço do MLflow (`MLFLOW_TRACKING_URI=http://127.0.0.1:500
 ## Uso
 
 Todos os scripts ficam em `scripts\` e aceitam `--instrumento <nome>` (sem a opção = Ger40 H1). Exemplo:
-`scripts\update_data.bat --instrumento btcusd_m5`.
+`scripts\update_data.bat --instrumento btcusd_m5` (o mesmo vale para `gold_d1`, o GOLD diário).
 
 ### 1. Dados
 
@@ -157,7 +159,7 @@ scripts\start_mlflow.bat           :: UI em http://127.0.0.1:5000 (Ctrl+C para p
 | `train_dl.bat --stage select\|walk-forward\|holdout` | Rede LSTM/GRU multi-saída (Fase 5) |
 | `lab.bat --experimentos <grupos>` / `lab.bat --alvo <alvo>` | Laboratório de grupos de features e de alvos alternativos |
 | `holdout_alvo.bat --alvo <alvo> [--grupos <grupos>]` | Holdout de um alvo (uma vez por alvo e grupos) |
-| `registrar_alvo.bat --alvo <alvo> [--grupos <grupos>]` | Registra o formato do candle aprovado no holdout |
+| `registrar_alvo.bat --alvo <alvo> [--grupos <grupos>] [--criterio-media]` | Registra o formato do candle aprovado no holdout (`--criterio-media`: aprovado pela média das saídas) |
 | `promote_model.bat <versão> [--alvo <alvo>]` | Promove a versão a `champion` (a anterior vira `ex_champion`) |
 | `retrain.bat [--force] [--sem-atualizar]` | Retreino mensal dos dois modelos do champion; gera `challenger` |
 | `cleanup_models.bat [--apply]` | Limpeza dos arquivos de modelos antigos (simula sem `--apply`) |

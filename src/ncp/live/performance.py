@@ -11,6 +11,9 @@ com a mesma informação que o modelo tinha.
 Intervalo e veredito da diferença só com pelo menos MIN_WEEKS semanas (aprovado em 2026-10-24): com uma
 semana só, a reamostragem por semanas não varia e o "intervalo" seria um ponto.
 
+"Semana" aqui é o período de `ncp.training.run_baselines.periods`: no GOLD D1 (`report.bootstrap_block = "M"`) é o mês, e os
+campos `semanas`, `por_semana` e `semana` contam meses; `periodo` diz qual é, para os textos da tela.
+
 Custo (desde 2026-12-11): as features das previsões reconstruídas saem só do trecho desde `window_candles` antes de
 `treinado_ate` (`performance.window_lookbacks` x `live.features_lookback`), não da bronze inteira; a linha de base é
 treinada UMA vez por versão (os dados até `treinado_ate` não mudam) e guardada na cópia local do modelo
@@ -33,7 +36,8 @@ from ncp.live.model_loader import LiveModel
 from ncp.training.dataset import load_training_data, model_features
 from ncp.training.metrics import (block_bootstrap_diff, calibration_table, coverage_by_thresholds, hit_rate,
                                   probability_metrics, row_logloss)
-from ncp.training.run_baselines import fit_model, prediction_frame, scheme_from_name, week_block
+from ncp.training.run_baselines import (fit_model, periods, prediction_frame, scheme_from_name, trade_cost,
+                                        week_block)
 
 SOURCES = ("reconstruido", "registrado")
 MIN_WEEKS = 2   # bootstrap por semanas precisa de pelo menos 2 semanas para variar
@@ -178,7 +182,7 @@ def horizon_report(g: pd.DataFrame, thresholds: dict, settings: dict) -> dict:
                                                      and diff["diff_media"] < 0,
                              "significativo_pior": diff["p_valor"] is not None and diff["p_valor"] > 1 - alpha
                                                    and diff["diff_media"] > 0},
-        "cobertura": coverage_by_thresholds(y, p, g["close"], g["future_close"], g["cost_points"],
+        "cobertura": coverage_by_thresholds(y, p, g["close"], g["future_close"], trade_cost(g),
                                             thresholds, week_block(g["datetime"]),
                                             rep["bootstrap_resamples"]).to_dict("records"),
         "calibracao": calibration(y, p, rep["calibration_bins"]),
@@ -192,10 +196,15 @@ def calibration(y, p, bins: int) -> list[dict]:
         return []
 
 
+def period_name() -> str:
+    """Período dos relatórios do instrumento, para os textos da tela: "semana" ou "mes"."""
+    return "mes" if get_settings()["report"].get("bootstrap_block") == "M" else "semana"
+
+
 def weekly(frame: pd.DataFrame) -> list[dict]:
-    """Acerto do modelo e do chute em cada semana ISOLADA (todos os horizontes juntos)."""
+    """Acerto do modelo e do chute em cada semana (mês no GOLD D1) ISOLADA (todos os horizontes juntos)."""
     out = []
-    for w, g in frame.groupby(pd.to_datetime(frame["datetime"]).dt.to_period("W-SUN")):
+    for w, g in frame.groupby(periods(frame["datetime"])):
         y = g["y"].to_numpy()
         out.append({"semana": w.start_time.strftime("%Y-%m-%d"), "n": int(g["datetime"].nunique()),
                     "acerto": hit_rate(y, g["p"].to_numpy()), "acerto_base": hit_rate(y, g["p_base"].to_numpy())})
@@ -238,6 +247,8 @@ def compute(model: LiveModel, engine=None, data: pd.DataFrame | None = None) -> 
     report = {
         "versao": model.version, "treinado_ate": model.trained_until, "receita": model.recipe,
         "vantagem_comprovada": model.proven_edge, "linha_de_base": perf["baseline"],
+        "periodo": period_name(), "custo": "spread_swap" if "swap_buy_points" in s["market"] else "spread",
+        "regra_simples": model.simple_rule, "sempre": model.always,
         "dados_ate": data["datetime"].max().strftime("%Y-%m-%d %H:%M:%S"),
         "previsoes": {"reconstruido": int(len(rec)), "registrado": int(len(reg))},
         "skew": skew_check(rec, reg, horizons, perf["skew_tolerance"]),
