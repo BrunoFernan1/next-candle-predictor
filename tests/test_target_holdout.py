@@ -1,4 +1,5 @@
 import copy
+import dataclasses
 
 import pandas as pd
 import pytest
@@ -8,7 +9,8 @@ from ncp.features.target import TargetSpec
 from ncp.training.dataset import load_training_data
 from ncp.training.lab import CONTROL
 from ncp.training.run_baselines import frame_loss
-from ncp.training.target_holdout import MODEL, RAW, group_verdict, holdout_predictions, holdout_window
+from ncp.training.target_holdout import (MODEL, RAW, baselines_verdict, group_verdict, holdout_predictions,
+                                         holdout_window)
 from tests.test_feature_groups import synthetic_m30, to_h1
 
 TARGET = TargetSpec("holdout_teste", "formato_candle", (1,), components=("maxima", "amplitude"),
@@ -89,3 +91,28 @@ def test_group_verdict_needs_a_better_mean_and_no_worse_output(setup, with_group
     assert mean["diff_media"].iloc[0] < 0 and mean["p_valor"].iloc[0] < 0.05      # a média melhorou...
     assert by_output.set_index("horizonte").loc["amplitude_1", "diff_media"] > 0   # ...mas uma saída piorou
     assert not ok
+
+
+def test_without_calibration_the_model_is_the_raw_one(setup):
+    data, s, (calibrated, _) = setup
+    preds, shifts = holdout_predictions(data, dataclasses.replace(TARGET, calibration_months=None), s)
+    assert RAW not in preds and not len(shifts)
+    pd.testing.assert_frame_equal(preds[MODEL], calibrated[RAW])
+
+
+def test_baselines_verdict_uses_the_mean_of_the_outputs(setup):
+    _, s, (preds, _) = setup
+    naive, other, q = preds["quantil_constante__sem_peso"], "outra", ["q_0.1", "q_0.5", "q_0.9"]
+    rivals = ["quantil_constante__sem_peso", other]
+    perfect = naive.copy()
+    perfect[q] = perfect[["y"] * 3].to_numpy()
+    by_output, mean, ok = baselines_verdict({MODEL: perfect, rivals[0]: naive, other: naive}, rivals, TARGET, s)
+    assert ok and len(by_output) == 4 and mean["rival"].tolist() == rivals
+    assert not baselines_verdict({MODEL: naive, rivals[0]: naive, other: perfect}, rivals, TARGET, s)[2]
+    assert not baselines_verdict({MODEL: perfect, rivals[0]: naive, other: perfect}, rivals, TARGET, s)[2]  # vence só uma
+    mixed = perfect.copy()
+    amp = mixed["horizon"] == "amplitude_1"
+    gain = frame_loss(naive[~amp], TARGET).mean()
+    mixed.loc[amp, q] = naive.loc[amp, q].to_numpy() + 0.5 * gain
+    _, mean, ok = baselines_verdict({MODEL: mixed, rivals[0]: naive, other: naive}, rivals, TARGET, s)
+    assert (mean["diff_media"] < 0).all() and not ok                               # a média melhora, uma saída piora

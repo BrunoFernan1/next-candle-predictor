@@ -6,6 +6,8 @@ instrumento (vale para todas as famílias):
   fenômeno. A pausa noturna é mantida.
 - `consecutivos` (BTCUSD M5, aprovada em 2026-10-26): t+n exatamente n candles do tempo gráfico depois de t, sem
   pausa nem buraco no meio (o BTC negocia no fim de semana, mas para de sexta 23h a sábado 09h).
+- `pregoes_seguidos` (GOLD D1, aprovada em 2026-12-13): t+n é o n-ésimo candle seguinte, mesmo depois do fim de semana
+  ou de um feriado (no diário, descartar sexta -> segunda deixaria 80% / 60% / 40% dos candles em n = 1 / 2 / 3).
 
 Famílias (Etapa 0 da mudança de alvo, aprovada em 2026-10-24). O alvo padrão `direcao` vem de
 [target]; os outros, de [targets.<nome>] do settings.toml (scripts\\lab.bat --alvo <nome>):
@@ -21,7 +23,8 @@ Famílias (Etapa 0 da mudança de alvo, aprovada em 2026-10-24). O alvo padrão 
   `aux_amplitude_hora_pct_<n>`: média das amplitudes dos D candles anteriores no MESMO HORÁRIO (hora:minuto) do
   candle t+n (aprovada em 2026-10-24 por hora; hora:minuto desde 2026-10-26, para o M5: no H1 é a mesma coisa) —
   estão em dias anteriores, então só usam dados até t. A hora 1 só existe no inverno europeu: os D candles dela
-  podem vir do inverno anterior.
+  podem vir do inverno anterior. Com `mean_windows` (GOLD D1, aprovado em 2026-12-14), também
+  `aux_amplitude_media_pct_<w>`: média das amplitudes dos w candles até t, lidas pelo modelo `media_3_prazos`.
 """
 from dataclasses import dataclass
 
@@ -37,12 +40,16 @@ COMPONENTS = ["maxima", "minima", "amplitude"]
 END_OF_DAY = "fim_dia"
 AUX_LAST = "aux_amplitude_pct"
 AUX_MEAN = "aux_amplitude_media_pct"
-SAME_WEEK, CONSECUTIVE = "mesma_semana", "consecutivos"
-HORIZON_RULES = (SAME_WEEK, CONSECUTIVE)
+SAME_WEEK, CONSECUTIVE, SESSIONS = "mesma_semana", "consecutivos", "pregoes_seguidos"
+HORIZON_RULES = (SAME_WEEK, CONSECUTIVE, SESSIONS)
 
 
 def aux_hour_column(n: int) -> str:
     return f"aux_amplitude_hora_pct_{n}"
+
+
+def aux_mean_column(window: int) -> str:
+    return f"{AUX_MEAN}_{window}"
 
 
 def target_column(n) -> str:
@@ -71,8 +78,10 @@ def horizon_rule() -> str:
 
 def comparable(df: pd.DataFrame, n: int) -> pd.Series:
     """True onde o candle t+n existe e pode ser alvo de t, pela regra do instrumento (ver docstring do módulo)."""
-    dt = df["datetime"]
-    if horizon_rule() == CONSECUTIVE:
+    dt, rule = df["datetime"], horizon_rule()
+    if rule == SESSIONS:
+        return dt.shift(-n).notna()
+    if rule == CONSECUTIVE:
         step = pd.Timedelta(hours=timeframe_hours(get_settings()["market"]["timeframe"]))
         return (dt.shift(-n) - dt) == n * step
     week = dt.dt.to_period("W-SUN")
@@ -124,7 +133,8 @@ def dead_zone_targets(df: pd.DataFrame, horizons, multiples, window: int) -> pd.
     return out
 
 
-def candle_targets(df: pd.DataFrame, horizons, components, window: int, seasonal_days: int | None = None) -> pd.DataFrame:
+def candle_targets(df: pd.DataFrame, horizons, components, window: int, seasonal_days: int | None = None,
+                   mean_windows=()) -> pd.DataFrame:
     """Família `formato_candle`: componentes do candle t+n em % do close[t] + referências `aux_*`."""
     amp, ref = amplitude_reference(df, window)
     seasonal = seasonal_amplitude(df, seasonal_days) if seasonal_days else None
@@ -140,6 +150,8 @@ def candle_targets(df: pd.DataFrame, horizons, components, window: int, seasonal
             out[aux_hour_column(n)] = seasonal.shift(-n)
     out[AUX_LAST] = amp
     out[AUX_MEAN] = ref
+    for w in mean_windows:
+        out[aux_mean_column(w)] = amp.rolling(w, min_periods=w).mean()
     return out
 
 
@@ -154,6 +166,7 @@ class TargetSpec:
     quantiles: tuple = ()                 # formato_candle, em ordem crescente
     reference_window: int | None = None   # direcao_zona_morta e formato_candle
     seasonal_days: int | None = None      # formato_candle: referência sazonal por hora (linha de base)
+    mean_windows: tuple = ()              # formato_candle: prazos (candles) do modelo media_3_prazos (não muda o alvo)
     calibration_months: int | None = None  # formato_candle: calibração conformal da faixa (não muda o alvo)
     recipe: str | None = None             # receita do laboratório (padrão: lab.recipe)
     baseline_rivals: tuple | None = None  # linhas de base do laboratório (padrão: lab.baseline_rivals)
@@ -175,8 +188,10 @@ class TargetSpec:
             if not self.quantiles or list(self.quantiles) != sorted(set(self.quantiles)) or \
                     not all(0 < q < 1 for q in self.quantiles):
                 raise ValueError(f"{self.name}: quantis em ordem crescente, entre 0 e 1")
-        elif self.seasonal_days or self.calibration_months:
-            raise ValueError(f"{self.name}: seasonal_days e calibration_months só existem no formato_candle")
+            if not all(0 < w <= self.reference_window for w in self.mean_windows):
+                raise ValueError(f"{self.name}: mean_windows entre 1 e reference_window (as linhas válidas não mudam)")
+        elif self.seasonal_days or self.calibration_months or self.mean_windows:
+            raise ValueError(f"{self.name}: seasonal_days, calibration_months e mean_windows só existem no formato_candle")
 
     @property
     def kind(self) -> str:
@@ -226,7 +241,8 @@ class TargetSpec:
             return build_targets(df, self.horizons)
         if self.family == "direcao_zona_morta":
             return dead_zone_targets(df, self.horizons, self.multiples, self.reference_window)
-        return candle_targets(df, self.horizons, self.components, self.reference_window, self.seasonal_days)
+        return candle_targets(df, self.horizons, self.components, self.reference_window, self.seasonal_days,
+                              self.mean_windows)
 
 
 def default_target() -> TargetSpec:
@@ -240,6 +256,7 @@ def spec_from_config(name: str, cfg: dict) -> TargetSpec:
     return TargetSpec(name, cfg["family"], tuple(cfg["horizons"]), multiples=tup("dead_zone_multiples"),
                       components=tup("components"), quantiles=tup("quantiles"),
                       reference_window=cfg.get("reference_window"), seasonal_days=cfg.get("seasonal_window_days"),
+                      mean_windows=tup("mean_windows"),
                       calibration_months=cfg.get("calibration_months"), recipe=cfg.get("recipe"),
                       baseline_rivals=tuple(cfg["baseline_rivals"]) if "baseline_rivals" in cfg else None)
 

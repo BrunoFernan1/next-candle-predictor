@@ -362,6 +362,7 @@ button { font: inherit; }
 .perf-top h1 { margin: 0; font-size: 17px; font-weight: 650; }
 .perf-top span { margin-left: auto; color: var(--muted); font-size: 12.5px; }
 .sc-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.sc-none { margin: 0; color: var(--text-secondary); font-size: 13px; }
 .sc-card { display: flex; flex-direction: column; min-width: 0; padding: 14px 16px 12px; transition: opacity 0.15s; }
 .sc-card.loading { opacity: 0.55; }
 .sc-card h2, .sc-card h3 { margin: 0; text-transform: none; letter-spacing: 0; color: var(--text-primary); }

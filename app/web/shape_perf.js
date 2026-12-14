@@ -28,7 +28,8 @@
     if (!r) return "—";
     const [head, rest] = r.split("__");
     const names = { lightgbm: "LightGBM (quantis)", quantil_constante: "Quantis constantes", amplitude_anterior: "Amplitude do candle anterior",
-      amplitude_media: "Amplitude média recente", amplitude_hora: "Sazonal: mesma hora nos dias anteriores" };
+      amplitude_media: "Amplitude média recente", amplitude_hora: "Sazonal: mesma hora nos dias anteriores",
+      media_3_prazos: "Amplitudes médias de 3 prazos (regressão linear)", correcao_media: "LightGBM sobre a amplitude média" };
     const weight = rest === "sem_peso" ? "sem peso" : rest.replace(/^window_(\d+)m$/, "janela $1 meses").replace(/^half_life_(\d+)m$/, "meia-vida $1 meses");
     return `${names[head] ?? head} · ${weight}`;
   }
@@ -142,16 +143,17 @@
   }
 
   function edge(r) {
-    if (r.vantagem_comprovada) return status("good", "✓", "comprovada no holdout");
+    if (r.vantagem_comprovada) return status("good", "✓", "comprovada no holdout") + (r.criterio_media ? `<small>na média das ${r.saidas.length} saídas</small>` : "");
     const rejected = r.saidas.filter((s) => !s.aprovada);
     if (rejected.length < r.saidas.length)   // aprovação parcial: o app só mostra as saídas aprovadas
       return status("good", "✓", "comprovada nas saídas mostradas") + `<small>não aprovada(s), não mostrada(s): ${rejected.map((s) => nameOf(s.saida)).join(", ")}</small>`;
     return status("warn", "⚠", "não comprovada");
   }
 
-  function verdict(d, weeks) {
+  function verdict(d) {
+    const P = window.NCP.period(state.report);
     if (!d) return status("idle", "–", "sem dados");
-    if (d.p_valor === null) return status("idle", "–", `${weeks} semana: sem intervalo ainda`, "O bootstrap por semanas precisa de pelo menos 2 semanas.");
+    if (d.p_valor === null) return status("idle", "–", `1 ${P.one}: sem intervalo ainda`, `O bootstrap por ${P.many} precisa de pelo menos 2 ${P.many}.`);
     if (d.significativo_melhor) return status("good", "✓", "melhor (significativo)");
     if (d.significativo_pior) return status("bad", "✗", "pior (significativo)");
     return status("idle", "–", "sem diferença significativa");
@@ -165,7 +167,7 @@
       <th>Diferença [IC 95%]</th><th>Resultado</th><th>Dentro da faixa</th><th>Erro da mediana</th><th>Largura da faixa</th>
       <th title="${ref?.origem ?? ""}">Referência: pinball modelo · base · dentro</th></tr></thead>`;
     if (!total) {
-      $("sp-metrics").innerHTML = head + `<tbody><tr><td colspan="10" class="sub">Ainda não há candles com resultado conhecido depois de ${dt(r.treinado_ate)}${state.source === "registrado" ? " entre as previsões registradas ao vivo" : ""}. O resultado aparece quando o candle seguinte fecha (na mesma semana).</td></tr></tbody>`;
+      $("sp-metrics").innerHTML = head + `<tbody><tr><td colspan="10" class="sub">Ainda não há candles com resultado conhecido depois de ${dt(r.treinado_ate)}${state.source === "registrado" ? " entre as previsões registradas ao vivo" : ""}. O resultado aparece quando o candle seguinte fecha${r.periodo === "mes" ? "" : " (na mesma semana)"}.</td></tr></tbody>`;
       return;
     }
     $("sp-metrics").innerHTML = head + "<tbody>" + outputs().map((o) => {
@@ -174,8 +176,8 @@
       const m = s.modelo, b = s.linha_de_base, d = s.diferenca;
       const ci = d.ic95_inf === null ? "" : `<span class="ci">[${signed(d.ic95_inf, 5)}; ${signed(d.ic95_sup, 5)}]</span>`;
       const rm = ref?.metricas?.[`pinball_${lab}`], rb = ref?.metricas_linha_de_base?.[`pinball_${lab}`], rd = ref?.metricas?.[`dentro_faixa_${lab}`];
-      return `<tr><td>${oname(o)}</td><td>${int(s.n)} <span class="ci">${s.semanas} sem.</span></td>
-        <td>${num(m.pinball, 5)}</td><td>${num(b.pinball, 5)}</td><td>${signed(d.diff_media, 5)}${ci}</td><td>${verdict(d, s.semanas)}</td>
+      return `<tr><td>${oname(o)}</td><td>${int(s.n)} <span class="ci">${s.semanas} ${s.semanas === 1 ? window.NCP.period(r).one : window.NCP.period(r).short}</span></td>
+        <td>${num(m.pinball, 5)}</td><td>${num(b.pinball, 5)}</td><td>${signed(d.diff_media, 5)}${ci}</td><td>${verdict(d)}</td>
         <td>${pct(m.dentro_faixa)} <span class="ci">base ${pct(b.dentro_faixa)}</span></td>
         <td>${num(m.erro_mediana_pts, 1)} pts <span class="ci">base ${num(b.erro_mediana_pts, 1)}</span></td>
         <td>${num(m.largura_pts, 1)} pts <span class="ci">base ${num(b.largura_pts, 1)}</span></td>

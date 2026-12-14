@@ -8,14 +8,23 @@ dos outros ativos de features.cross_assets (pacote 2).
 """
 import argparse
 
+import pandas as pd
+
 from ncp.config import add_instrument_argument, get_settings, set_instrument
 from ncp.data import bronze, mt5_source
 from ncp.data.quality import print_report, quality_report, timeframe_hours
+from ncp.data.sundays import merge_sundays, merges_sundays
 
 
 def needs_full_reload(fetched_oldest, stored_last) -> bool:
     """Há buraco se o candle mais antigo lido é mais novo que o último gravado."""
     return stored_last is not None and fetched_oldest > stored_last
+
+
+def closed_candles(symbol: str, timeframe: str, count: int) -> pd.DataFrame:
+    """Candles fechados do MT5, com a regra dos domingos do instrumento (só no D1; ver ncp.data.sundays)."""
+    df = mt5_source.fetch_closed_candles(symbol, timeframe, count)
+    return merge_sundays(df) if merges_sundays(timeframe) else df
 
 
 def all_timeframes() -> list[str]:
@@ -48,11 +57,11 @@ def update_timeframe(engine, symbol: str, timeframe: str, full: bool) -> None:
         full = True
 
     count = mt5_source.max_closed_candles() if full else get_settings()["data"]["incremental_candles"]
-    df = mt5_source.fetch_closed_candles(symbol, timeframe, count)
+    df = closed_candles(symbol, timeframe, count)
     if not full and not df.empty and needs_full_reload(df["datetime"].min(), stored_last):
         print(f"AVISO: buraco entre o último gravado ({stored_last}) e o mais antigo lido "
               f"({df['datetime'].min()}). Fazendo carga completa.")
-        df = mt5_source.fetch_closed_candles(symbol, timeframe, mt5_source.max_closed_candles())
+        df = closed_candles(symbol, timeframe, mt5_source.max_closed_candles())
 
     written = bronze.upsert(engine, table, df, symbol, timeframe)
     print(f"{table}: {written} candles lidos/gravados | último antes: {stored_last} | "

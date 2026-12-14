@@ -6,6 +6,8 @@ Valor no fechamento do candle H1 t (o mesmo que o gráfico de cada timeframe mos
 - H1: o próprio candle.
 - M30: o candle M30 que fecha junto com o H1 t (início em t + 30 min), lido da bronze M30.
 
+No instrumento diário (GOLD D1), os candles são os da própria bronze D1 e o W1 é agregado deles.
+
 Por timeframe e média: distância do fechamento (%), inclinação contra a barra anterior (%),
 barras seguidas do mesmo lado da média (com sinal: + acima, - abaixo; 1 = acabou de cruzar) e teste
 da média (+1 abriu acima, tocou e fechou acima; -1 o espelho; 0 nenhum). E EMA x SMA (%).

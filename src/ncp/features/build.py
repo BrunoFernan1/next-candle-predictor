@@ -77,6 +77,7 @@ def build_features(bronze_df: pd.DataFrame, groups=(), m30: pd.DataFrame | None 
     cf = candle_features(df)
     wf = window_features(df, cf, cfg["count_windows"], cfg["return_lags"], cfg["reference_window"])
     feats = pd.concat([df[["datetime"]], cf, wf], axis=1)
+    feats = feats.drop(columns=cfg.get("exclude", []))        # colunas sem informação no tempo gráfico do instrumento
     complete = feats[feature_columns(feats)].notna().all(axis=1)
     feats = pd.concat([feats] + [group_features(df, g, m30, assets) for g in groups], axis=1)
     feats["complete"] = complete

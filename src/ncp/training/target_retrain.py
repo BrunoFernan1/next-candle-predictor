@@ -8,7 +8,8 @@ calibração com as previsões fora da amostra dos últimos `calibration_months`
 registra `challenger` de targets.<alvo>.registered_model_name. Promoção manual (promote_model.bat --alvo).
 O alvo vem da tag `alvo` do champion (o mesmo modelo registrado pode ter versões de alvos diferentes, ex.:
 candle_n1 e candle_n123); a aprovação por saída do holdout é herdada. Os grupos de features também vêm do champion
-(tag `grupos`, ex.: barras): o treino usa base + grupos e o challenger fica com a mesma tag.
+(tag `grupos`, ex.: barras): o treino usa base + grupos e o challenger fica com a mesma tag. Champion aprovado pelo
+critério da média (tag `criterio_aprovacao`, GOLD D1): o mini walk-forward é julgado pelo mesmo critério.
 """
 import mlflow
 import pandas as pd
@@ -23,15 +24,16 @@ from ncp.training.dataset import load_training_data, model_features, purge_candl
 from ncp.training.pyfunc_model import CandleShapeModel
 from ncp.training.registry import RECIPE_TAG, REF_ORIGIN_TAG, REF_PREFIX_TAG, REF_RUN_TAG, target_model_names
 from ncp.training.retrain import EDGE_TAG, ORIGIN, ORIGIN_TAG, RETRAIN_EDGE_TAG, last_complete_month, parse_recipe
-from ncp.training.run_baselines import evaluate, fit_model, log_tables, significance
+from ncp.training.run_baselines import evaluate, fit_model, input_columns, log_tables, significance
 from ncp.training.splits import walk_forward_folds
-from ncp.training.target_holdout import monthly_predictions
+from ncp.training.target_holdout import baselines_verdict, candle_significance, monthly_predictions, winning_outputs
+from ncp.training.target_register import CRITERION_TAG, MEAN, MEAN_TAG
 
 MODEL = "modelo"
 
 
 INHERITED_TAGS = ("saidas_aprovadas_holdout", "saidas_nao_aprovadas", "aprovacao_parcial", "holdout_run_id",
-                  "vence_controle_media")
+                  "vence_controle_media", CRITERION_TAG, MEAN_TAG)
 GROUPS_TAG = "grupos"
 
 
@@ -82,9 +84,18 @@ def retrain_candle(client: MlflowClient, target_name: str, name: str, champion, 
         preds[r] = monthly_predictions(r, evaluated, [f for f in folds if f.test_month >= first], feats, target)
     print(f"Formato do candle ({target.name}), receita {recipe}, features base{''.join(' + ' + g for g in groups)} | "
           f"mini walk-forward: {len(folds)} folds "
-          f"({folds[0].test_month} -> {folds[-1].test_month}); calibrado avaliado de {first} | rivais: {rivals}")
+          f"({folds[0].test_month} -> {folds[-1].test_month}); {'calibrado' if months else 'sem calibração'}, avaliado de "
+          f"{first} | rivais: {rivals}")
     sig = significance(preds, MODEL, rivals, s, target)
-    passed = bool(sig["significativo"].all()) if len(sig) else False
+    by_mean = champion.tags.get(CRITERION_TAG) == MEAN
+    if by_mean:
+        _, sig_mean, passed = baselines_verdict(preds, rivals, target, s)
+        by_candle = candle_significance(preds, rivals, target, s)
+        approved = winning_outputs(by_candle, target)
+        sig = pd.concat([sig, by_candle, sig_mean], ignore_index=True)
+    else:
+        passed = bool(sig["significativo"].all()) if len(sig) else False
+        approved = [o for o in target.outputs if bool(sig[sig["horizonte"] == o]["significativo"].all())]
     results = {c: evaluate(p, s, target)[0] for c, p in preds.items()}
 
     # modelo final: todos os dados; calibração com as previsões fora da amostra dos últimos `months` meses
@@ -99,8 +110,9 @@ def retrain_candle(client: MlflowClient, target_name: str, name: str, champion, 
         period = f"{last_months[0]} a {last_months[-1]}"
     last = data["datetime"].max()
     fitted = {o: fit_model(model_name, scheme, data, o, feats, last, target) for o in target.outputs}
-    py = CandleShapeModel(fitted, feats, target.quantiles, shifts, target.name)
-    example = data[feats].tail(5)
+    columns = input_columns(fitted, feats)
+    py = CandleShapeModel(fitted, columns, target.quantiles, shifts, target.name)
+    example = data[columns].tail(5)
     trained_until = str(max(data.loc[data[target_column(o)].notna(), "datetime"].max() for o in target.outputs))
     shift_table = pd.DataFrame([{"saida": o, **{f"c_q{q:g}": c for q, c in zip(target.quantiles, v)}}
                                 for o, v in shifts.items()])
@@ -128,9 +140,8 @@ def retrain_candle(client: MlflowClient, target_name: str, name: str, champion, 
             "quantis": str(list(target.quantiles)), "saidas": str(target.outputs),
             REF_RUN_TAG: run.info.run_id, REF_PREFIX_TAG: MODEL,
             REF_ORIGIN_TAG: f"retreino: {len(folds)} folds ({folds[0].test_month} a {folds[-1].test_month}), "
-                            f"calibrado de {first}",
-            "retreino_saidas_aprovadas": ",".join(o for o in target.outputs
-                                                  if bool(sig[sig["horizonte"] == o]["significativo"].all())),
+                            + (f"calibrado de {first}" if months else "sem calibração"),
+            "retreino_saidas_aprovadas": ",".join(approved),
         } | {k: champion.tags[k] for k in INHERITED_TAGS if k in champion.tags}
         if groups:
             tags[GROUPS_TAG] = "+".join(groups)

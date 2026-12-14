@@ -47,6 +47,67 @@ baseline_rivals = ["quantil_constante__sem_peso", "amplitude_anterior__sem_peso"
                    "amplitude_hora__sem_peso"]
 registered_model_name = "btcusd_m5_candle"
 
+[instruments.gold_d1]            # GOLD diário (aprovado em 2026-12-13; modelos no app desde 2026-12-14)
+# Medido em 2026-12-13 (MT5): 3.504 candles fechados desde 2013-08-08, 0 duplicados, 0 OHLC inconsistente; 2 ou 3 dias
+# úteis sem candle por ano (feriados); spread mediano 25 points x amplitude mediana US$ 98 no último ano. Ver CLAUDE.md.
+market.symbol = "GOLD"
+market.timeframe = "D1"
+market.point = 0.01              # symbol_info.point do GOLD
+market.train_start = "2015-01-01"  # até 2014-12 o MT5 só tem 1 candle H1 por dia: não dá para conferir o diário
+# swap do MT5 medido em 2026-12-13 (points por noite; negativo = paga). Sem histórico: aplicado a todo o período como % do
+# preço daquele dia (compra −0,0162% e venda +0,0078% por noite). Só no relatório de utilidade (acerto x breakeven).
+market.swap_buy_points = -60.45
+market.swap_sell_points = 29.12
+market.swap_reference_price = 3730.39
+market.swap_triple_weekday = 2   # quarta-feira conta 3 noites (cobre o fim de semana)
+features.moving_averages.timeframes = ["D1", "W1"]   # grupo "medias" a partir da própria bronze D1
+# fora do conjunto base no D1 (medido em 2015-01 a 2024-09): 7 constantes e 6 cópias de outra coluna (a sessão tem 1 candle)
+features.exclude = ["doji", "candle_order", "total_doji", "total_doji_last_3_candles", "total_doji_last_5_candles",
+                    "total_doji_last_10_candles", "hour", "total_bullish", "total_bearish", "total_inside",
+                    "total_outside", "total_reverse", "total_trend"]
+target.horizon_rule = "pregoes_seguidos"   # t+n = n-ésimo candle seguinte: sexta -> segunda vale (aprovado em 2026-12-13)
+report.bootstrap_block = "M"     # blocos de 1 mês (~21 candles): a semana tem só 5 candles no D1 e a volatilidade dura mais
+validation.walk_forward_start = "2018-01"  # avaliação de 2018-01 a 2024-09 (aprovado em 2026-12-13); na fase 2 era
+                                           # 2017-01, porque os 12 meses de 2017 alimentavam a 1ª calibração das faixas
+validation.holdout_monthly = true         # holdout da direção com retreino mensal, como no uso real (2026-12-14): nos 2 anos
+                                          # deste holdout, um modelo treinado uma vez só ficaria parado; as faixas já são assim
+validation.holdout_start = "2024-10-01"   # holdout FIXO de ~2 anos (528 candles); com as datas do Ger40 seriam 142
+validation.holdout_end = "2026-10-16"     # o mesmo fim dos outros; depois disso = avaliação ao vivo
+data.extra_timeframes = []       # sem M30
+data.cross_asset_history = false # não atualiza as bronzes H1 dos outros ativos (são informação para o Ger40)
+data.merge_sunday = true         # candle de domingo (1 h de pregão, ~4 por ano) somado ao da segunda (ncp.data.sundays)
+mlflow.experiment_name = "gold_d1_baselines"
+mlflow.registered_model_name = "gold_d1_direction"
+lab.experiment_name = "gold_d1_laboratorio"
+lab.folds = 81                   # 2018-01 a 2024-09
+retrain.experiment_name = "gold_d1_retreino"
+dl.experiment_name = "gold_d1_dl"
+live.direction_model = true      # fase 4 (2026-12-14): regra simples (persistência), só para acompanhar, sem setas
+live.candle_model = "gold_d1_candle"
+live.close_by_clock = true       # candle fechado pelo relógio: o de sexta é previsto no sábado às 00h02 (o MT5 só o fecharia
+                                 # no domingo 23h ou segunda 00h) e o atraso conta da abertura do próximo pregão
+# linhas de base da guia Desempenho e do retreino: a melhor regra de cada tipo no walk-forward da fase 3 (a persistência é o
+# próprio champion) e, nas faixas, o método simples mais forte no holdout
+performance.baseline = "taxa_constante__half_life_24m"
+performance.candle_baseline = "amplitude_media__sem_peso"
+retrain.baseline_rivals = ["taxa_constante__half_life_24m", "persistencia__half_life_48m"]
+# modelo `correcao_media` (aprovado em 2026-12-14): árvores pequenas, porque o diário tem ~2.400 linhas de treino e o
+# LightGBM padrão (31 folhas, mínimo de 20 por folha) decorou o histórico
+models.correcao_media = { num_leaves = 4, min_child_samples = 100, n_estimators = 100, learning_rate = 0.03, random_state = 42, verbose = -1 }
+
+[instruments.gold_d1.targets.candle_n123]   # fase 2 (aprovado em 2026-12-13); receita da fase 3 aprovada em 2026-12-14
+family = "formato_candle"
+horizons = [1, 2, 3]             # próximos 1, 2 e 3 pregões, cada um em relação ao close[t]
+components = ["maxima", "minima", "amplitude"]
+quantiles = [0.1, 0.5, 0.9]
+reference_window = 20            # 20 candles = ~1 mês
+mean_windows = [1, 5, 20]        # modelo `media_3_prazos` (aprovado em 2026-12-14): último dia, ~1 semana e ~1 mês
+# sem calibration_months: com 12 meses (~250 candles) a calibração piorou todos os modelos no laboratório da fase 2
+recipe = "media_3_prazos__sem_peso"   # na fase 2 o controle era "lightgbm__sem_peso" com calibration_months = 12
+baseline_rivals = ["quantil_constante__sem_peso", "amplitude_anterior__sem_peso", "amplitude_media__sem_peso"]
+                                 # sem amplitude_hora: no D1 todo candle tem a mesma hora (seria igual à amplitude_media)
+registered_model_name = "gold_d1_candle"
+
 [market]
 symbol = "Ger40"
 timeframe = "H1"
@@ -215,7 +276,7 @@ skew_tolerance = 1e-6                     # |p ao vivo - p reconstruída| acima 
 candle_baseline = "amplitude_hora__sem_peso"   # formato do candle (7c): sazonal, a linha de base mais forte no holdout
 window_lookbacks = 10          # features das previsões reconstruídas: só desde (treinado_ate - 10 x live.features_lookback
                                # candles), não desde o início da bronze (BTC: 3,6 GB de pico antes); aprovado em 2026-12-11
-verdict_min_weeks = 4          # semanas depois do treino para a nota valer pelo uso; antes disso, a nota dos testes
+verdict_min_weeks = 4          # semanas (no GOLD D1, meses) depois do treino para a nota valer pelo uso; antes disso, a nota dos testes
                                # (opções 2/4/8; aprovado em 2026-12-12)
 band_tolerance = 0.05          # distância do ideal (80%) que ainda conta como "dentro da faixa" na nota
                                # (opções 0,03/0,05; aprovado em 2026-12-12)

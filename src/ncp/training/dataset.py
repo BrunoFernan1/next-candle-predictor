@@ -12,6 +12,24 @@ def future_close_column(n: int) -> str:
     return f"future_close_{n}"
 
 
+def swap_costs(bronze_df: pd.DataFrame, horizons, market: dict) -> pd.DataFrame:
+    """Custo (em preço; negativo = recebe) das noites de uma compra e de uma venda, por horizonte: a operação abre no início
+    do candle t+1 e fecha no fim do t+n, então passa pelas viradas de t+1 a t+n-1 (n=1: nenhuma). A virada de
+    `swap_triple_weekday` conta 3 noites. O MT5 só informa o swap de hoje: ele é aplicado como % do preço de cada dia.
+    Sem swap configurado: nenhuma coluna."""
+    out = pd.DataFrame(index=bronze_df.index)
+    if "swap_buy_points" not in market:
+        return out
+    nights = pd.Series(np.where(bronze_df["datetime"].dt.weekday == market["swap_triple_weekday"], 3.0, 1.0),
+                       index=bronze_df.index)
+    for n in horizons:
+        held = sum((nights.shift(-k) for k in range(1, n)), start=pd.Series(0.0, index=bronze_df.index))
+        for side in ("buy", "sell"):
+            rate = -market[f"swap_{side}_points"] * market["point"] / market["swap_reference_price"]
+            out[f"swap_{side}_{n}"] = held * rate * bronze_df["close"]
+    return out
+
+
 def load_training_data(bronze_df: pd.DataFrame | None = None, groups=(),
                        m30: pd.DataFrame | None = None, assets: dict[str, pd.DataFrame] | None = None,
                        target: TargetSpec | None = None) -> pd.DataFrame:
@@ -36,6 +54,8 @@ def load_training_data(bronze_df: pd.DataFrame | None = None, groups=(),
     prices = bronze_df[["datetime", "close", "spread"]].copy()
     for n in directional:
         prices[future_close_column(n)] = future_close(bronze_df, n)
+    if target.kind == "binario":
+        prices = prices.join(swap_costs(bronze_df, [n for n in directional if isinstance(n, int)], settings["market"]))
     data = data.merge(prices, on="datetime", how="left")
     data["cost_points"] = data["spread"] * settings["market"]["point"]
     for n in directional:
@@ -76,4 +96,4 @@ def until_holdout_end(data: pd.DataFrame, settings) -> pd.DataFrame:
 
 def model_features(data: pd.DataFrame) -> list[str]:
     extra = {"close", "spread", "cost_points"}
-    return [c for c in feature_columns(data) if c not in extra and not c.startswith("future_close_")]
+    return [c for c in feature_columns(data) if c not in extra and not c.startswith(("future_close_", "swap_"))]

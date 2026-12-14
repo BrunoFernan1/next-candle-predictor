@@ -117,6 +117,95 @@ em um gráfico de candlesticks. A decisão de operar é sempre do usuário, manu
   As duas v2 PROMOVIDAS a champion no mesmo dia (v1 -> `ex_champion`; OK do usuário) e o cache do walk-forward da
   direção do BTC apagado pelo `cleanup_models.bat --apply` (36 arquivos, 2.277,8 MB).
 
+## Fatos dos dados do GOLD D1 (instrumento `gold_d1`, medidos em 2026-12-13)
+- Plano aprovado (2026-12-13), uma fase por vez com OK do usuário: 1 = dados e gráfico (FEITA em 2026-12-13, branch
+  `gold-d1`); 2 = alvo n = 1, 2, 3 e laboratório (RODADA em 2026-12-13 e 14, nenhum modelo passou no critério; ver abaixo);
+  3 = walk-forward e holdout (FEITA em 2026-12-14: faixas APROVADAS, direção não); 4 = app (previsões, Desempenho e retreino
+  adaptados ao diário; FEITA em 2026-12-14, ver "Fase 4"). Modelos: faixas de preço e direção. Regra do usuário: se NENHUM modelo vencer os testes, promover o
+  melhor mesmo assim e sinalizar no app como no Ger40 ("só para acompanhar" / sem vantagem comprovada).
+- Holdout PRÓPRIO, fixo: 2024-10-01 a 2026-10-16 (528 candles, margem de 95% de ±4,3 pontos num acerto de 50%; com as datas
+  do Ger40 seriam 142 candles e ±8,2). Treino desde 2015-01-01 (2.516 candles até 2024-09-30): até 2014-12 o MT5 só tem 1
+  candle H1 por dia e o diário não pode ser conferido.
+- Bronze `bronze_gold_d1`: 3.444 candles de 2013-08-08 a 2026-12-10, só de segunda a sexta, 0 duplicados, 0 OHLC
+  inconsistente; iguais ao agregado do H1 em todos os campos. 2 ou 3 dias úteis sem candle por ano (01/01, sexta-feira
+  santa, 25/12; `dias_uteis_sem_candle` no relatório de qualidade dos diários).
+- Domingo (`data.merge_sunday = true`, `ncp.data.sundays`): nas ~4 semanas por ano em que só os EUA já mudaram de horário o
+  ouro reabre às 23h de domingo e o MT5 cria um candle "diário" de 1 hora (60 desde 2013); ele é somado ao da segunda na
+  carga e no ciclo ao vivo. É a única diferença em relação ao gráfico do MT5.
+- Pregão: 00h às 23h do servidor (último candle H1 = 22h). O MT5 só dá o candle de sexta por fechado quando o próximo abre
+  (domingo 23h ou segunda 00h); por isso o GOLD usa `live.close_by_clock` (ver "Fase 4").
+- Validade: `target.horizon_rule = "pregoes_seguidos"` (t+n = n-ésimo candle seguinte; sexta -> segunda vale), porque
+  `mesma_semana` e `consecutivos` aproveitam só 80% / 60% / 40% dos candles em n = 1 / 2 / 3. `features.exclude` tira do
+  conjunto base as 7 colunas constantes e as 6 repetidas no D1 (sobram 37); grupo `medias` só em D1/W1; sem a linha de base
+  sazonal por hora (igual à `amplitude_media`). `report.bootstrap_block = "M"` (blocos de 1 mês; padrão = semana).
+- Custo: spread mediano 25 points (US$ 0,25) x amplitude mediana US$ 98 no último ano; swap em 2026-12-13 (points por noite,
+  quarta conta 3): compra −60,45, venda +29,12, MAIOR que o spread. Com spread de US$ 0,55 + swap, breakeven de ~50 a 51,5%.
+  O MT5 só informa o swap de hoje, sem histórico: `swap_costs` (`ncp.training.dataset`) aplica-o como % do preço de cada dia,
+  só no relatório de utilidade. A operação abre em t+1 e fecha em t+n: n = 1 não paga noite, n = 2 paga uma, n = 3 duas.
+- Sinal antes do holdout (2016-01 a 2024-09): autocorrelação da amplitude 0,30 / 0,33 / 0,30 (t+1..t+3) e do retorno 0,02 /
+  −0,03 / 0,01 (margem de 95%: 0,04); taxa de alta 0,53.
+- Laboratório da fase 2 (2026-12-13; MLflow `gold_d1_laboratorio`; avaliado em 2018-01..2024-09, 1.739 dias; controle + `medias`,
+  `barras`, `swings`, `micro_canais`, `pullbacks` e os 5 juntos, Holm entre 6; holdout NÃO usado): NENHUM modelo venceu as
+  linhas de base e nenhum grupo passou no critério da média.
+  `candle_n123` (LightGBM, calibrado K=12): `amplitude_media` 0,20904 (melhor de todos; 79,8% dentro da faixa de 80%, erro da
+  mediana US$ 11,27) x `barras` 0,21736 (melhor modelo), controle 0,21907, `medias` 0,22359 (pior); o controle é pior que a
+  `amplitude_media` nas 9 saídas e todas as versões são piores que ela em todos os anos de 2018 a 2024. Causa medida em 14
+  meses: perda do LightGBM 0,114 no treino x 0,195 fora dele (`amplitude_media` 0,199 x 0,185) = excesso de ajuste com 771
+  a 2.447 linhas de treino.
+  Direção (RF sem peso, 81 folds): persistência 0,69160 e taxa constante 0,69270 x `swings` 0,70066 (melhor modelo) e controle
+  0,70125 (pior que 0,69315 = moeda), AUC 0,48–0,49; acerto 47–52% (taxa constante 53%) e nenhuma faixa de confiança com
+  lucro comprovado depois de spread e swap. Plano aprovado em 2026-12-14: não criar versões novas da direção.
+- Dois modelos mais simples das faixas (2026-12-14, valores aprovados pelo usuário; mesmo período, K=12): `media_3_prazos`
+  (`LinearQuantiles`: regressão quantílica linear sobre as amplitudes médias de 1, 5 e 20 dias, `mean_windows` do alvo, colunas
+  `aux_amplitude_media_pct_<w>`) e `correcao_media` (`ScaledLightGBM`: LightGBM de alvo / média de 20 dias, 4 folhas, mínimo
+  de 100 por folha, 100 árvores, taxa 0,03; `models.correcao_media`). Critério fixado antes (`lab.beats_rivals_mean`, tag
+  `vence_linhas_de_base_media`): perda média menor que a de CADA linha de base, com Holm entre os 2, e nenhuma saída
+  significativamente pior. NENHUM passou: `media_3_prazos` 0,20767 x `amplitude_media` 0,20904 (−0,7%, p = 0,031; Holm exige
+  0,025), `correcao_media` 0,21033 (pior, p = 0,909; máxima de t+2 e t+3 significativamente piores). Os dois vencem o controle.
+  Observação feita DEPOIS de ver o resultado (não vale como aprovação): a calibração mensal piora os modelos no D1;
+  `media_3_prazos` SEM calibração = 0,20669 (−1,1% x `amplitude_media`, IC −0,00372 a −0,00109, p < 0,001; igual com blocos de
+  semana ou trimestre; melhor em 6 dos 7 anos e em 52 de 81 meses; 9/9 saídas melhores, 6 com significância; 79,9% dentro da
+  faixa). Se o ganho se repetir, a chance de o holdout (528 dias) confirmá-lo com p < 0,05 é de ~60% (aproximação normal).
+- Fase 3, faixas (2026-12-14, UMA vez; run `holdout_candle_n123_20261214-0855`; retreino mensal de 2024-10 a 2026-10, 528 dias,
+  `media_3_prazos` SEM calibração, agora a `recipe` do alvo): APROVADA pelo critério fixado antes (perda média menor que a de
+  CADA linha de base com significância e nenhuma saída significativamente pior; tag `vence_linhas_de_base_media`): 0,33690 x
+  `amplitude_media` 0,34709 (−2,9%, p = 0,015), `amplitude_anterior` 0,36566 e `quantil_constante` 0,39821 (p = 0). 9/9 saídas
+  melhores que a `amplitude_media`, 6 com significância (as 3 mínimas não: p = 0,13 a 0,43); melhor em 20 de 25 meses e nos 3
+  anos (+0,9% / +2,5% / +3,6%); sem os 10 dias de maior diferença o ganho segue (−0,0065). Faixa de 80%: 77,1% dentro (máxima e
+  mínima de t+2 e t+3: 71–74%, estreitas; amplitude 82–83%); erro da mediana US$ 41,06 x 42,13; largura US$ 112 x 126.
+  `vence_todas_linhas_de_base` = False (exige as 9 saídas x 3 linhas de base): o registro usou o critério da média
+  (`--criterio-media`), com as 9 saídas no app. Por candle (média das 3 saídas, x `amplitude_media`; as mesmas previsões,
+  conferidas com diferença zero, em `significancia_candle.csv` da run): t+1 −5,2% (p = 0), t+2 −2,5% (p = 0,033), t+3 −2,1%
+  (p = 0,051, sem significância).
+- Fase 3, direção (2026-12-14; MLflow `gold_d1_baselines`, 36 combinações, 81 folds 2018-01..2024-09): os 18 métodos simples
+  ficaram à frente dos 18 modelos treinados; vencedor `persistencia__half_life_48m` 0,69138; melhor treinado
+  `random_forest__sem_peso` 0,70125; LightGBM 0,82 a 0,97. HOLDOUT (UMA vez, com retreino mensal: `validation.holdout_monthly`,
+  só do GOLD): 0,68836 x `taxa_constante__half_life_24m` 0,68951 (só n = 1 significativo, p = 0,047) e RF 0,69735; acerto
+  55,1% / 54,4% / 55,5% = apostar sempre em alta (p entre 0,50 e 0,58: NUNCA prevê baixa); nenhuma faixa com lucro
+  comprovado. Registrado `gold_d1_direction` v1 `challenger` (treinado até 2026-10-16; `vence_todas_linhas_de_base` = False: um
+  método simples vencedor nunca é aprovado). `best_trained` no selection.json entra no holdout só para registro.
+- Fase 4, app (2026-12-14, plano aprovado pelo usuário): `gold_d1_candle` v1 (`registrar_alvo.bat --alvo candle_n123
+  --criterio-media`, treinado até 2026-10-16, tags `criterio_aprovacao = media` e `saidas_vencedoras_holdout` = as de t+1 e
+  t+2) e `gold_d1_direction` v1.
+  Candle fechado pelo relógio (`live.close_by_clock`, só no GOLD; `LiveFeed.finished_by_clock`): o horário acabou e, há
+  `stale_tick_seconds` (120 s), o terminal está conectado (`terminal_info().connected`) e os valores não mudam; o de sexta é
+  previsto no sábado às ~00h04 (se o PC, o MT5 e o app estiverem ligados) e o atraso só conta com o próximo pregão aberto
+  (app aberto na segunda ainda prevê com o candle de sexta; depois de meia-noite, espera o candle novo). Faixas da semana
+  seguinte nunca ficam ocultas (`friday_close_of_table` = None com `pregoes_seguidos`).
+  As colunas `aux_*` que a fórmula lê entram no modelo registrado (`run_baselines.input_columns`) e ao vivo saem do mesmo
+  `TargetSpec.compute`. Conferido nos últimos 600 candles (2024-08-16 a 2026-12-11): features com diferença até 8,9e-16,
+  faixas 1,8e-15, direção 0; 44 ms por leitura com `features_lookback` = 500.
+  Direção = regra simples (`LiveModel.simple_rule`/`always`, de `possible_probs` dos modelos): no app sem setas, sem contorno
+  e sem a opção "Direção" em Camadas; rodapé "só para acompanhar (sempre prevê alta)".
+  Desempenho por mês (`periodo` = "mes" pelo `report.bootstrap_block`; `NCP.period` em `common.js`; os campos `semanas` e
+  `por_semana` da API contam meses; `verdict_min_weeks` = 4 meses) e custo com swap (`custo` = "spread_swap"). Nota inicial
+  (dos testes): direção = mal, faixas = atenção (t+3 "sem certeza").
+  Retreino pelo critério da média (herda as tags do champion; `retreino_saidas_aprovadas` = saídas dos candles em que a média
+  venceu). Ensaiado em 2026-12-14 numa cópia do MLflow (nada registrado de verdade; 24 meses, 2024-12 a 2026-11, ~7 min):
+  faixas 0,35179 x `amplitude_media` 0,36182 (−2,8%, p = 0,014; t+3 de novo sem significância, p = 0,06; 76,8% dentro);
+  direção 0,68877 x `taxa_constante` 0,69044 (só n = 1 significativo: não vence).
+  As duas v1 PROMOVIDAS a champion em 2026-12-14 (autorizado pelo usuário no OK da fase 4); cópia local já baixada.
+
 ## Modelagem e validação
 - Ordem: linhas de base (ingênua, RandomForest, LightGBM) → PyTorch multi-saída
   (LSTM/GRU, uma saída sigmoide por horizonte). CPU.
@@ -179,6 +268,9 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   2026-10-31: `candle_n123` + os 5 grupos do próprio ativo aprovado no holdout; direção registrada como
   `btcusd_m5_direction` v1 `challenger`); M4 = registro do formato do candle, app e retreino, FEITA em 2026-12-10: `btcusd_m5_candle` v1 e `btcusd_m5_direction`
   v1 champions no app; depois do 1º retreino, as duas v2 champions).
+  GOLD D1 (`[instruments.gold_d1]`; fases 1 a 4 feitas em 2026-12-13 e 14): ver "Fatos dos dados do GOLD D1". Candle diário no app: só a data, sem
+  hora (`daily()` em `app.js`), horizontes em dias; ativo sem nenhum modelo: painel e guia Desempenho dizem isso, sem aviso
+  de falha, e o log fica oculto.
 - MLflow: `scripts\start_mlflow.bat` → UI em http://localhost:5000 (Ctrl+C para parar).
 - Dados: `scripts\update_data.bat` (incremental) ou `scripts\update_data.bat --full`
   (MT5 aberto) → tabelas `bronze_ger40_h1` e `bronze_ger40_m30` (`data.extra_timeframes`) +
@@ -224,7 +316,8 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   completo; `--calibracao 6 12` testa a calibração conformal (`ncp.training.calibration`: deslocamento por
   quantil, em larguras da faixa, estimado nas previsões fora da amostra dos K meses anteriores). Com grupos
   (`--calibracao 6 --experimentos barras diario`), UMA janela: controle e grupos calibrados com ela e comparados
-  calibrados, como o modelo em produção (linhas de base ingênuas sem calibração).
+  calibrados, como o modelo em produção (linhas de base ingênuas sem calibração). `--receitas <modelo>__<peso> ...`
+  (2026-12-14): outros modelos com o conjunto base x controle e x linhas de base pelo critério da média.
   Linha de base sazonal `amplitude_hora` (mesmo horário, hora:minuto, nos `seasonal_window_days` dias anteriores).
 - Holdout de alvos (MLflow rodando): `scripts\holdout_alvo.bat --alvo <nome>` (`ncp.training.target_holdout`;
   UMA vez por alvo, `--force` para repetir): walk-forward mensal dentro do holdout (`holdout_start` até

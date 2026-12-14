@@ -9,6 +9,7 @@ Resultado de cada linha: "sim", "nao" ou "incerto" (a diferença cabe na sorte: 
 
 Fonte (`fonte`): "uso" = todos os candles depois do treino, quando já há `performance.verdict_min_weeks` semanas; antes
 disso, "testes" = a referência fora da amostra da versão (holdout ou retreino); sem nenhuma das duas, None (sem nota).
+No GOLD D1 a "semana" é o mês (ncp.training.run_baselines.periods): 4 = 4 meses depois do treino.
 """
 YES, NO, UNSURE = "sim", "nao", "incerto"
 GOOD, WARN, BAD, NO_GRADE = "bem", "atencao", "mal", "sem_nota"
@@ -140,7 +141,8 @@ def shape_rows(candles: dict, ideal: float, tolerance: float) -> dict:
 
 
 def shape_test_rows(reference: dict, outputs: list[dict], approved: list[str], ideal: float, tolerance: float) -> dict:
-    """`outputs`: as do relatório (saida, rotulo, n). Candle "sim" no erro = todas as saídas dele aprovadas nos testes."""
+    """`outputs`: as do relatório (saida, rotulo, n). Candle "sim" no erro = todas as saídas dele em `approved` (as que
+    venceram nos testes; no critério da média, as dos candles em que a média das saídas venceu)."""
     m, b = reference.get("metricas") or {}, reference.get("metricas_linha_de_base") or {}
     inside, error = [], []
     for n in sorted({o["n"] for o in outputs}):
@@ -153,7 +155,7 @@ def shape_test_rows(reference: dict, outputs: list[dict], approved: list[str], i
         inside.append({"n": n, "valor": ins, "referencia": ideal, "avaliados": None,
                        "resultado": band_result(ins, ideal, tolerance)})
         error.append({"n": n, "valor": 1 - loss / base, "referencia": 0.0, "avaliados": None,
-                      "resultado": test_result(all(o["saida"] in approved for o in outs), loss, base)})
+                      "resultado": test_result(loss < base and all(o["saida"] in approved for o in outs), loss, base)})
     return {"dentro": inside, "erro": error}
 
 
@@ -175,7 +177,8 @@ def shape_card(report: dict, tags: dict, settings: dict) -> dict:
         source, rows = IN_USE, shape_rows(candles, ideal, tol)
     elif report.get("referencia"):
         shown = [o for o in report["saidas"] if o["aprovada"]]
-        tag = tags.get("retreino_saidas_aprovadas", tags.get("saidas_aprovadas_holdout"))
+        tag = next((tags[k] for k in ("retreino_saidas_aprovadas", "saidas_vencedoras_holdout", "saidas_aprovadas_holdout")
+                    if k in tags), None)
         approved = tag.split(",") if tag is not None else [o["saida"] for o in shown if report["vantagem_comprovada"]]
         rows = shape_test_rows(report["referencia"], shown, approved, ideal, tol)
         source = IN_TESTS if rows["erro"] else None

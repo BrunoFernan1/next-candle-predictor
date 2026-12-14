@@ -91,8 +91,9 @@ def reference_of(client: MlflowClient, mv) -> dict:
         run = source_run(client, mv)
         recipe = recipe_of(client, mv)
         prefix = DL_PREFIX if recipe.startswith(DL_PREFIX + "__") else recipe
-        origin = (f"holdout (a partir de {get_settings()['validation']['holdout_start']}, "
-                  "com o modelo treinado só com dados anteriores)")
+        v = get_settings()["validation"]
+        how = "com retreino mensal" if v.get("holdout_monthly") else "com o modelo treinado só com dados anteriores"
+        origin = f"holdout (a partir de {v['holdout_start']}, {how})"
     def with_prefix(p: str) -> dict:
         return {k[len(p) + 1:]: v for k, v in run.data.metrics.items() if k.startswith(p + ".")}
 
@@ -119,8 +120,9 @@ def candle_reference(client: MlflowClient, mv) -> dict:
         run = client.get_run(mv.tags["holdout_run_id"])
         prefix = ""
         v = s["validation"]
-        origin = (f"holdout ({v['holdout_start']} a {v['holdout_end']}, retreino mensal e calibração com os "
-                  f"{mv.tags.get('calibracao_meses', '?')} meses anteriores)")
+        months = mv.tags.get("calibracao_meses", "?")
+        how = "sem calibração" if months == "0" else f"e calibração com os {months} meses anteriores"
+        origin = f"holdout ({v['holdout_start']} a {v['holdout_end']}, retreino mensal {how})"
     metrics = run.data.metrics
 
     def of(p: str) -> dict:

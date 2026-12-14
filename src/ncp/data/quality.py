@@ -23,6 +23,13 @@ def classify_gaps(df: pd.DataFrame, timeframe_hours: float = 1) -> pd.DataFrame:
     return gaps[["prev_datetime", "datetime", "delta_h", "kind"]]
 
 
+def missing_weekdays(df: pd.DataFrame) -> list[pd.Timestamp]:
+    """Dias úteis (segunda a sexta) sem candle entre o primeiro e o último: no D1 todo candle é o primeiro e o último do
+    seu dia, então um buraco não aparece em `classify_gaps`."""
+    days = df["datetime"].dt.normalize()
+    return list(pd.bdate_range(days.min(), days.max()).difference(days))
+
+
 def timeframe_hours(timeframe: str) -> float:
     return {"M": 1 / 60, "H": 1, "D": 24, "W": 168}[timeframe[0]] * int(timeframe[1:])
 
@@ -44,7 +51,7 @@ def quality_report(df: pd.DataFrame, tf_hours: float = 1) -> dict:
         "pausas_de_sessao": int((gaps["kind"] == "pausa de sessão").sum()),
         "anomalias_intra_sessao": anomalies,
         "candles_por_ano": df["datetime"].dt.year.value_counts().sort_index(),
-    }
+    } | ({"dias_uteis_sem_candle": missing_weekdays(df)} if tf_hours == 24 and len(df) else {})
 
 
 def print_report(rep: dict, title: str = "bronze") -> None:
@@ -57,5 +64,10 @@ def print_report(rep: dict, title: str = "bronze") -> None:
     print(f"Buracos no meio de uma sessão: {len(anomalies)}")
     if len(anomalies):
         print(anomalies.tail(20).to_string(index=False))
+    missing = rep.get("dias_uteis_sem_candle")
+    if missing is not None:
+        years = pd.Series([d.year for d in missing], dtype="int64").value_counts().sort_index()
+        print(f"Dias úteis sem candle: {len(missing)} | por ano: {years.to_dict()} | "
+              f"últimos: {', '.join(d.strftime('%Y-%m-%d') for d in missing[-8:])}")
     print("\nCandles por ano:")
     print(rep["candles_por_ano"].to_string())

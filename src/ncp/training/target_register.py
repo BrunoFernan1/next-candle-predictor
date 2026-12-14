@@ -10,6 +10,12 @@ vivo) e fixa a calibração conformal com as previsões fora da amostra (walk-fo
 dos `calibration_months` meses que terminam no fim do treino. Registra `registered_model_name` do alvo com
 o alias challenger; a promoção é manual (scripts\\promote_model.bat <versão> --alvo <nome>).
 
+Com --criterio-media (GOLD D1, aprovado em 2026-12-14) vale o critério da média contra as linhas de base: exige
+vence_linhas_de_base_media=True no holdout (perda MÉDIA menor que a de CADA linha de base, com significância, e nenhuma
+saída significativamente pior) e todas as saídas ficam aprovadas (tag `criterio_aprovacao = media`; o app e o retreino
+seguem o mesmo critério). A tag `saidas_vencedoras_holdout` guarda as saídas dos candles em que a vantagem também foi provada
+sozinha (significancia_candle.csv): a nota da guia Desempenho só responde "sim" para eles.
+
 Com --grupos (ex.: --grupos barras; aprovado em 2026-10-26) o modelo usa o conjunto base + os grupos, e o registro
 exige o holdout desses grupos x controle (target_holdout --grupos, stage = holdout_grupos) com
 vence_controle_media=True; a aprovação por saída vem das linhas de base desse mesmo holdout. A versão ganha a tag
@@ -31,9 +37,9 @@ from ncp.training.dataset import load_training_data, model_features, purge_candl
 from ncp.training.lab import experiment_groups
 from ncp.training.pyfunc_model import CandleShapeModel
 from ncp.training.retrain import parse_recipe
-from ncp.training.run_baselines import check_mlflow, fit_model, log_tables
+from ncp.training.run_baselines import check_mlflow, fit_model, input_columns, log_tables
 from ncp.training.splits import walk_forward_folds
-from ncp.training.target_holdout import monthly_predictions
+from ncp.training.target_holdout import monthly_predictions, winning_outputs
 
 
 def build_candle_model(data: pd.DataFrame, target: TargetSpec, settings) -> tuple[CandleShapeModel, dict]:
@@ -61,9 +67,10 @@ def build_candle_model(data: pd.DataFrame, target: TargetSpec, settings) -> tupl
     last = data["datetime"].max()
     fitted = {o: fit_model(model_name, scheme, data, o, feats, last, target) for o in target.outputs}
     trained_until = max(data.loc[data[target_column(o)].notna(), "datetime"].max() for o in target.outputs)
+    columns = input_columns(fitted, feats)
     info = {"receita": recipe, "treinado_ate": str(trained_until), "calibracao_meses": months,
-            "calibracao_periodo": period, "deslocamentos": shifts, "exemplo": data[feats].tail(5)}
-    return CandleShapeModel(fitted, feats, target.quantiles, shifts, target.name), info
+            "calibracao_periodo": period, "deslocamentos": shifts, "exemplo": data[columns].tail(5)}
+    return CandleShapeModel(fitted, columns, target.quantiles, shifts, target.name), info
 
 
 def approved_holdout(client: MlflowClient, experiment: str, target: str, groups: str = ""):
@@ -77,6 +84,8 @@ def approved_holdout(client: MlflowClient, experiment: str, target: str, groups:
 
 
 APPROVED_TAG, NOT_APPROVED_TAG, PARTIAL_TAG = "saidas_aprovadas_holdout", "saidas_nao_aprovadas", "aprovacao_parcial"
+CRITERION_TAG, MEAN, MEAN_TAG = "criterio_aprovacao", "media", "vence_linhas_de_base_media"
+WINNING_TAG = "saidas_vencedoras_holdout"
 
 
 def outputs_approved(significance: pd.DataFrame, outputs) -> tuple[list[str], list[str]]:
@@ -87,10 +96,10 @@ def outputs_approved(significance: pd.DataFrame, outputs) -> tuple[list[str], li
 
 
 def register(client: MlflowClient, target: TargetSpec, name: str, data: pd.DataFrame, settings,
-             partial: bool = False, groups: str = "") -> dict:
+             partial: bool = False, groups: str = "", by_mean: bool = False) -> dict:
     """Confere o holdout, treina e registra `name` como challenger. `partial`: aceita aprovação parcial (OK do
     usuário), gravando as saídas aprovadas e as não aprovadas. `groups` (ex.: "barras"): modelo com base + grupos,
-    aprovado no holdout x controle. `data` = load_training_data(groups=..., target=...)."""
+    aprovado no holdout x controle. `by_mean`: vale o critério da média contra as linhas de base. `data` = load_training_data(groups=..., target=...)."""
     wanted = experiment_groups(groups) if groups else []
     if set(groups_of(model_features(data))) != set(wanted):
         raise SystemExit(f"Os dados têm os grupos {groups_of(model_features(data))}, mas o registro pede {wanted}.")
@@ -102,10 +111,21 @@ def register(client: MlflowClient, target: TargetSpec, name: str, data: pd.DataF
     if groups and holdout.data.tags.get("vence_controle_media") != "True":
         raise SystemExit(f"No holdout, {question} não venceu o controle (vence_controle_media); nada foi registrado.")
     passed_all = holdout.data.tags.get("vence_todas_linhas_de_base") == "True"
-    sig = pd.read_csv(mlflow.artifacts.download_artifacts(run_id=holdout.info.run_id, artifact_path="significancia.csv",
-                                                          tracking_uri=mlflow.get_tracking_uri()))
+
+    def table(name: str) -> pd.DataFrame:
+        return pd.read_csv(mlflow.artifacts.download_artifacts(run_id=holdout.info.run_id, artifact_path=name,
+                                                               tracking_uri=mlflow.get_tracking_uri()))
+
+    sig = table("significancia.csv")
     approved, not_approved = outputs_approved(sig, target.outputs)
-    if not passed_all and not partial:
+    mean_tags = {}
+    if by_mean:
+        if holdout.data.tags.get(MEAN_TAG) != "True":
+            raise SystemExit(f"No holdout, {question} não passou no critério da média ({MEAN_TAG}); nada foi registrado.")
+        mean_tags = {CRITERION_TAG: MEAN, MEAN_TAG: "True",
+                     WINNING_TAG: ",".join(winning_outputs(table("significancia_candle.csv"), target))}
+        approved, not_approved = list(target.outputs), []
+    if not passed_all and not partial and not by_mean:
         raise SystemExit(f"O holdout do alvo {target.name} não aprovou todas as saídas (não aprovadas: {not_approved}); "
                          "nada foi registrado. Use --aprovacao-parcial só com o OK do usuário.")
     if not approved:
@@ -135,7 +155,8 @@ def register(client: MlflowClient, target: TargetSpec, name: str, data: pd.DataF
             "registro_run_id": run.info.run_id, "calibracao_meses": str(info["calibracao_meses"]),
             "calibracao_periodo": info["calibracao_periodo"], "quantis": str(list(target.quantiles)),
             "saidas": str(target.outputs)}
-    if not passed_all:
+    tags |= mean_tags
+    if not passed_all and not by_mean:
         tags[PARTIAL_TAG] = f"aprovada pelo usuário; registrada em {datetime.now():%Y-%m-%d %H:%M}"
     if groups:
         tags |= {"grupos": groups, "vence_controle_media": "True"}
@@ -150,10 +171,15 @@ def main() -> None:
     parser.add_argument("--alvo", required=True, help="alvo de [targets.<nome>]")
     parser.add_argument("--aprovacao-parcial", action="store_true",
                         help="registra mesmo sem todas as saídas aprovadas no holdout (grava quais foram aprovadas)")
+    parser.add_argument("--criterio-media", action="store_true",
+                        help="aprova todas as saídas pelo critério da média contra as linhas de base (holdout com "
+                             "vence_linhas_de_base_media=True)")
     parser.add_argument("--grupos", default="",
                         help="grupos de features aprovados no holdout x controle (holdout_alvo.bat --grupos), ex.: barras")
     add_instrument_argument(parser)
     args = parser.parse_args()
+    if args.criterio_media and args.aprovacao_parcial:
+        parser.error("use --criterio-media ou --aprovacao-parcial, não os dois")
     set_instrument(args.instrumento)
 
     s = get_settings()
@@ -167,7 +193,7 @@ def main() -> None:
     check_mlflow(s["lab"]["experiment_name"])
     groups = experiment_groups(args.grupos) if args.grupos else []
     out = register(MlflowClient(), target, name, load_training_data(groups=groups, target=target), s,
-                   args.aprovacao_parcial, args.grupos)
+                   args.aprovacao_parcial, args.grupos, args.criterio_media)
 
     pd.set_option("display.width", 200)
     info = out["info"]

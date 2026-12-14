@@ -1,4 +1,5 @@
-"""Camada bronze: candles brutos do MT5 no SQLite, com upsert idempotente."""
+"""Camada bronze: candles do MT5 no SQLite, com upsert idempotente. São gravados como vieram, com uma exceção: no D1 com
+`data.merge_sunday`, o candle de domingo já chega somado ao do pregão seguinte (ncp.data.sundays)."""
 from datetime import datetime
 
 import pandas as pd

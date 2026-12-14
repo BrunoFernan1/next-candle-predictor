@@ -46,6 +46,18 @@ class LiveModel:
     reference: dict | None = None                # métricas fora da amostra da versão (holdout ou retreino)
     tags: dict = field(default_factory=dict)
     path: str | None = None                      # pasta da cópia local (cache das linhas de base do Desempenho)
+    rule_probs: list[float] | None = None        # regra simples no lugar de um modelo treinado: tudo o que ela pode prever
+
+    @property
+    def simple_rule(self) -> bool:
+        return self.rule_probs is not None
+
+    @property
+    def always(self) -> str | None:
+        """"alta" ou "baixa" quando a regra simples só aponta para um lado (ex.: persistência do GOLD D1)."""
+        if not self.rule_probs:
+            return None
+        return "alta" if min(self.rule_probs) > 0.5 else "baixa" if max(self.rule_probs) <= 0.5 else None
 
     def predict_all(self, features: pd.DataFrame) -> pd.DataFrame:
         """prob_up_<n> para cada linha com histórico suficiente (índice = o das linhas de entrada)."""
@@ -60,6 +72,23 @@ class LiveModel:
         conf = abs(p - 0.5)
         hits = [b for b, thr in self.thresholds.get(horizon, {}).items() if conf >= thr]
         return min(hits) if hits else None
+
+
+def rule_probs_of(inner) -> list[float] | None:
+    """Probabilidades possíveis de uma regra simples (taxa constante, persistência), em todos os horizontes; None se algum
+    horizonte usa um modelo treinado."""
+    models = list(getattr(inner, "models_by_horizon", {}).values())
+    if not models or not all(hasattr(m, "possible_probs") for m in models):
+        return None
+    return [p for m in models for p in m.possible_probs()]
+
+
+def candle_edge(tags: dict) -> bool:
+    """As faixas passaram no critério de aprovação do holdout: todas as saídas x todas as linhas de base ou, nas versões
+    registradas com `criterio_aprovacao = media` (GOLD D1), a média das saídas."""
+    if tags.get("criterio_aprovacao") == "media":
+        return tags.get("vence_linhas_de_base_media") == "True"
+    return tags.get("vence_todas_linhas_de_base", "False") == "True"
 
 
 def typed_input(pyfunc, X: pd.DataFrame) -> pd.DataFrame:
@@ -90,8 +119,13 @@ class LiveCandleModel:
     path: str | None = None
 
     @property
+    def by_mean(self) -> bool:
+        return self.tags.get("criterio_aprovacao") == "media"
+
+    @property
     def approved_outputs(self) -> list[str]:
-        """Saídas que venceram TODAS as linhas de base no holdout (tag da versão; sem a tag = todas)."""
+        """Saídas aprovadas no holdout (tag da versão; sem a tag = todas): as que venceram TODAS as linhas de base ou, com
+        `criterio_aprovacao = media`, todas as do alvo."""
         tag = self.tags.get("saidas_aprovadas_holdout")
         return [o for o in tag.split(",") if o] if tag else list(self.outputs)
 
@@ -272,6 +306,7 @@ def load_champion(online: bool | None = None) -> LiveModel:
         thresholds={int(n): {float(b): float(t) for b, t in d.items()} for n, d in inner.coverage_thresholds.items()},
         source=source, warnings=warnings, sequence_length=int(getattr(inner, "sequence_length", 1)),
         recipe=meta.get("recipe"), reference=meta.get("reference"), tags=meta["tags"], path=meta["path"],
+        rule_probs=rule_probs_of(inner),
     )
 
 
@@ -304,7 +339,7 @@ def load_candle_model(online: bool | None = None) -> tuple[LiveCandleModel | Non
         warnings += requirement_warnings(meta["path"])
         return LiveCandleModel(
             pyfunc=pyfunc, version=meta["version"],
-            proven_edge=meta["tags"].get("vence_todas_linhas_de_base", "False") == "True",
+            proven_edge=candle_edge(meta["tags"]),
             trained_until=meta["tags"].get("treinado_ate", "?"), feature_columns=list(inner.feature_columns),
             target=inner.target_name, outputs=list(inner.models_by_output), quantiles=list(inner.quantiles),
             source=source, warnings=warnings, recipe=meta.get("recipe"), reference=meta.get("reference"),
