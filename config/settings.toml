@@ -109,6 +109,43 @@ baseline_rivals = ["quantil_constante__sem_peso", "amplitude_anterior__sem_peso"
                                  # sem amplitude_hora: no D1 todo candle tem a mesma hora (seria igual à amplitude_media)
 registered_model_name = "gold_d1_candle"
 
+[instruments.usa500_m30]         # Usa500 M30 (aprovado em 2026-12-14; modelos no app desde 2026-12-16)
+# Medido em 2026-12-14 (MT5): 114.101 candles desde 2017-04-03; 46 por dia, 00:00 às 23:00 do servidor, pausa de 1 h que
+# segue Nova York (22:00 às 23:00 nas ~4 semanas por ano em que só os EUA já mudaram de horário, com reabertura no domingo
+# às 23:00); spread mediano de US$ 0,45 x amplitude mediana de US$ 9,54 no último ano. Detalhes no CLAUDE.md.
+market.symbol = "Usa500"
+market.timeframe = "M30"
+market.point = 0.01              # symbol_info.point do Usa500
+market.train_start = "2018-01-01"  # 426 buracos até 2017-05-03 e só 6 depois; anos inteiros a partir de 2018 (aprovado)
+validation.walk_forward_start = "2020-01"   # 2 anos de treino no 1º fold (regra do Ger40); holdout = as datas do Ger40
+data.extra_timeframes = []       # o próprio instrumento já é M30
+data.cross_asset_history = false # não atualiza as bronzes H1 dos outros ativos (são informação para o Ger40)
+data.session_timezone = "America/New_York"  # a pausa diária é às 17h de NY: o relatório de qualidade separa pausa de buraco
+mlflow.experiment_name = "usa500_m30_baselines"
+mlflow.registered_model_name = "usa500_m30_direction"
+lab.experiment_name = "usa500_m30_laboratorio"
+retrain.experiment_name = "usa500_m30_retreino"
+dl.experiment_name = "usa500_m30_dl"
+live.direction_model = true      # fase 4 (2026-12-16): usa500_m30_direction v1, sem vantagem comprovada ("só para acompanhar")
+live.candle_model = "usa500_m30_candle"   # candle_n123 + barras, aprovado no holdout (9/9 saídas)
+# live.close_by_clock (herdado de [live], true): o candle das 22:30 é previsto às ~23:02, não à meia-noite, quando já
+# passou do atraso máximo; live.features_lookback (herdado, 500): ao vivo x treino com diferença zero (2026-12-16)
+performance.baseline = "persistencia__window_48m"   # melhor ingênuo do walk-forward da direção (fase 3)
+retrain.baseline_rivals = ["taxa_constante__sem_peso", "persistencia__window_48m"]   # os 2 ingênuos do walk-forward
+
+[instruments.usa500_m30.targets.candle_n123]   # fase 2 (aprovado em 2026-12-14): os mesmos parâmetros do Ger40 e do BTC
+family = "formato_candle"
+horizons = [1, 2, 3]             # candles t+1, t+2 e t+3 (30, 60 e 90 min), cada um em relação ao close[t]
+components = ["maxima", "minima", "amplitude"]
+quantiles = [0.1, 0.5, 0.9]
+reference_window = 20            # 20 candles = 10 h de pregão
+seasonal_window_days = 20        # linha de base sazonal: mesmo horário (hora:minuto) nos 20 dias anteriores
+calibration_months = 6
+recipe = "lightgbm__sem_peso"
+baseline_rivals = ["quantil_constante__sem_peso", "amplitude_anterior__sem_peso", "amplitude_media__sem_peso",
+                   "amplitude_hora__sem_peso"]
+registered_model_name = "usa500_m30_candle"
+
 [market]
 symbol = "Ger40"
 timeframe = "H1"

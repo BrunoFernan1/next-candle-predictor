@@ -127,3 +127,17 @@ def test_merge_sundays_edges():
     assert list(merge_sundays(df.iloc[2:])["datetime"].dt.day) == [27]                        # domingo pode ter ficado fora
     pd.testing.assert_frame_equal(merge_sundays(out), out)                                    # já somado: nada muda
     assert merge_sundays(df.iloc[:0]).empty
+
+
+def test_daily_break_that_follows_new_york_is_not_a_hole():
+    """Usa500: a pausa é das 17h às 18h de Nova York = 23:00–00:00 no servidor, mas 22:00–23:00 (dentro do mesmo dia do
+    servidor) nas semanas em que só os EUA já mudaram de horário."""
+    ny = ("Europe/Berlin", "America/New_York")
+    half = lambda a, b: list(pd.date_range(a, b, freq="30min"))
+    normal = half("2026-03-03 21:00", "2026-03-03 22:30") + half("2026-03-04 00:00", "2026-03-04 02:00")
+    shifted = half("2026-03-10 20:00", "2026-03-10 21:30") + half("2026-03-10 23:00", "2026-03-11 02:00")
+    for times in (normal, shifted):
+        assert classify_gaps(make_candles(times), 0.5, ny)["kind"].tolist() == ["pausa de sessão"]
+    assert classify_gaps(make_candles(shifted), 0.5)["kind"].tolist() == ["anomalia"]          # sem o fuso do pregão
+    hole = half("2026-03-04 00:00", "2026-03-04 03:30") + half("2026-03-04 14:30", "2026-03-04 16:00")
+    assert classify_gaps(make_candles(hole), 0.5, ny)["kind"].tolist() == ["anomalia"]

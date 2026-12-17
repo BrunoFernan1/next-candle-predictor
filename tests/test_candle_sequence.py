@@ -40,7 +40,7 @@ def test_outputs_approved_needs_every_rival():
 def test_weekend_rule_and_payload_flags():
     h1, crosses = pd.Timedelta(hours=1), candle_predictions.crosses_weekend
     fri = candle_predictions.friday_close(synthetic_bronze(weeks=2), h1)
-    assert fri == (pd.Timedelta(hours=21), h1)
+    assert fri == (pd.Timedelta(hours=21), h1, None)
     fri19, fri21, thu21 = pd.Timestamp("2026-09-25 19:00"), pd.Timestamp("2026-09-25 21:00"), pd.Timestamp("2026-09-24 21:00")
     assert not crosses(fri19, 2, fri) and crosses(fri19, 3, fri)
     assert crosses(fri21, 1, fri) and not crosses(thu21, 3, fri) and not crosses(fri21, 1, None)
@@ -57,11 +57,31 @@ def test_weekend_rule_counts_candles_of_the_timeframe():
     days = [pd.date_range(f"2026-09-{d} 00:00", f"2026-09-{d} 22:55", freq="5min") for d in (24, 25)]
     m5 = pd.Timedelta(minutes=5)
     fri = candle_predictions.friday_close(pd.DataFrame({"datetime": days[0].append(days[1])}), m5)
-    assert fri == (pd.Timedelta(hours=22, minutes=55), m5)
+    assert fri == (pd.Timedelta(hours=22, minutes=55), m5, None)
     crosses = candle_predictions.crosses_weekend
     assert not any(crosses(pd.Timestamp("2026-09-25 21:00"), n, fri) for n in (1, 2, 3))   # em horas, ficava inválido
     assert not crosses(pd.Timestamp("2026-09-25 22:45"), 2, fri) and crosses(pd.Timestamp("2026-09-25 22:45"), 3, fri)
     assert crosses(pd.Timestamp("2026-09-25 22:55"), 1, fri) and not crosses(pd.Timestamp("2026-09-24 22:55"), 3, fri)
+
+
+def test_weekend_rule_follows_the_session_clock():
+    """Usa500 M30: a sexta fecha às 17h de Nova York. No servidor (Berlim) o último candle é o das 22:30, mas o das 21:30
+    nas semanas em que só os EUA já mudaram de horário (2026-03-13); no relógio de Nova York é sempre o das 16:30."""
+    m30, crosses, tz = pd.Timedelta(minutes=30), candle_predictions.crosses_weekend, ("Europe/Berlin", "America/New_York")
+    days = [pd.date_range("2026-02-27 00:00", "2026-02-27 22:30", freq="30min"),
+            pd.date_range("2026-03-06 00:00", "2026-03-06 22:30", freq="30min"),
+            pd.date_range("2026-03-13 00:00", "2026-03-13 21:30", freq="30min")]
+    bronze_df = pd.DataFrame({"datetime": days[0].append(days[1]).append(days[2])})
+    fri = candle_predictions.friday_close(bronze_df, m30, tz)
+    assert fri == (pd.Timedelta(hours=16, minutes=30), m30, tz)
+    assert crosses(pd.Timestamp("2026-03-13 21:30"), 1, fri)                       # semana diferente: 21:30 é o último
+    assert not crosses(pd.Timestamp("2026-03-13 21:00"), 1, fri) and crosses(pd.Timestamp("2026-03-13 21:00"), 2, fri)
+    assert crosses(pd.Timestamp("2026-03-06 22:30"), 1, fri)                       # semana comum: 22:30 é o último
+    assert not crosses(pd.Timestamp("2026-03-06 21:30"), 2, fri) and crosses(pd.Timestamp("2026-03-06 21:30"), 3, fri)
+    assert not crosses(pd.Timestamp("2026-03-12 22:30"), 3, fri)                   # quinta: segue na sexta
+    by_server = candle_predictions.friday_close(bronze_df, m30)                    # relógio do servidor: 22:30
+    assert by_server.last_candle == pd.Timedelta(hours=22, minutes=30)
+    assert not crosses(pd.Timestamp("2026-03-13 21:30"), 1, by_server)            # o erro que o fuso do pregão evita
 
 
 class SeqPyfunc:

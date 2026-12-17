@@ -13,7 +13,7 @@ import pytest
 import sqlalchemy
 from fastapi.testclient import TestClient
 
-from ncp.config import instruments
+from ncp.config import instruments, use_instrument
 from ncp.data import bronze
 from ncp.live import candle_predictions, server, splash
 from ncp.live.model_loader import mlflow_available
@@ -85,7 +85,7 @@ def test_server_reports_every_startup_step(engine, tmp_path):
     assert st["porta"] == 8000 and st["etapa"] == "Iniciando o servidor web…"
     assert st["concluidas"][1] == "MLflow desligado: usando as cópias locais dos modelos"
     assert st["concluidas"][2] == "Ger40 H1 · direção v9"
-    assert "BTCUSD M5 · histórico lido" in st["concluidas"] and st["concluidas"][-1] == "GOLD D1 · histórico lido"
+    assert "BTCUSD M5 · histórico lido" in st["concluidas"] and st["concluidas"][-1] == "Usa500 M30 · histórico lido"
 
 
 def test_server_startup_failure_is_reported(engine, tmp_path, monkeypatch):
@@ -117,7 +117,8 @@ def test_friday_close_of_table_matches_full_bronze(engine):
     assert candle_predictions.friday_close_of_table(engine, "bronze_ger40_h1", h1) is None    # tabela vazia
     bronze.upsert(engine, "bronze_ger40_h1", synthetic_bronze(weeks=3), "Ger40", "H1")
     full = candle_predictions.friday_close(bronze.read_bronze(engine, "bronze_ger40_h1"), h1)
-    assert candle_predictions.friday_close_of_table(engine, "bronze_ger40_h1", h1) == full == (pd.Timedelta(hours=21), h1)
+    assert candle_predictions.friday_close_of_table(engine, "bronze_ger40_h1", h1) == full == (pd.Timedelta(hours=21), h1,
+                                                                                                None)
 
     dt = pd.date_range("2026-09-24 00:00", "2026-09-25 22:55", freq="5min")        # quinta e sexta, M5
     df = pd.DataFrame({"datetime": dt, "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0,
@@ -125,7 +126,15 @@ def test_friday_close_of_table_matches_full_bronze(engine):
     bronze.ensure_table(engine, "bronze_btcusd_m5")
     bronze.upsert(engine, "bronze_btcusd_m5", df, "BTCUSD", "M5")
     assert candle_predictions.friday_close_of_table(engine, "bronze_btcusd_m5", m5) == (
-        pd.Timedelta(hours=22, minutes=55), m5)
+        pd.Timedelta(hours=22, minutes=55), m5, None)
+
+    m30 = pd.Timedelta(minutes=30)                                                   # Usa500: relógio de Nova York
+    dt = pd.date_range("2026-03-12 00:00", "2026-03-13 21:30", freq="30min")
+    bronze.ensure_table(engine, "bronze_usa500_m30")
+    bronze.upsert(engine, "bronze_usa500_m30", df.iloc[:len(dt)].assign(datetime=dt), "Usa500", "M30")
+    with use_instrument("usa500_m30"):
+        fri = candle_predictions.friday_close_of_table(engine, "bronze_usa500_m30", m30)
+    assert fri == (pd.Timedelta(hours=16, minutes=30), m30, ("Europe/Berlin", "America/New_York"))
 
 
 # ------------------------------------------------------------------ splash (sem janela)

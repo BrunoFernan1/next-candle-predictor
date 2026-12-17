@@ -73,9 +73,12 @@ def run(full: bool = False) -> None:
     with mt5_source.mt5_session():
         for symbol, tf in targets():
             update_timeframe(engine, symbol, tf, full)
+    s = get_settings()
+    session_tz = s["data"].get("session_timezone")      # pregão que segue outro fuso (Usa500: Nova York)
+    timezones = (s["market"]["server_timezone"], session_tz) if session_tz else None
     for symbol, tf in targets():
         table = bronze.bronze_table(symbol, tf)
-        print_report(quality_report(bronze.read_bronze(engine, table), timeframe_hours(tf)), table)
+        print_report(quality_report(bronze.read_bronze(engine, table), timeframe_hours(tf), timezones), table)
 
 
 def main() -> None:

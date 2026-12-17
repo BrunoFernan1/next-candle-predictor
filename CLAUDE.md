@@ -206,6 +206,87 @@ em um gráfico de candlesticks. A decisão de operar é sempre do usuário, manu
   direção 0,68877 x `taxa_constante` 0,69044 (só n = 1 significativo: não vence).
   As duas v1 PROMOVIDAS a champion em 2026-12-14 (autorizado pelo usuário no OK da fase 4); cópia local já baixada.
 
+## Fatos dos dados do Usa500 M30 (instrumento `usa500_m30`, medidos em 2026-12-14)
+- Plano aprovado (2026-12-14), uma fase por vez com OK do usuário: 1 = dados e gráfico (FEITA em 2026-12-14, branch
+  `usa500-m30`); 2 = laboratório (faixas `candle_n123` e direção, n = 1, 2, 3, com os modelos e grupos do BTC; FEITA em
+  2026-12-14: faixas passaram, direção não; ver abaixo); 3 =
+  walk-forward e holdout (UMA vez; FEITA em 2026-12-15: faixas com `barras` APROVADAS, direção não); 4 = app (previsões, Desempenho, retreino;
+  FEITA em 2026-12-16, ver "Fase 4" abaixo). Se nenhum modelo vencer, usar o melhor e
+  sinalizar no app, como no GOLD.
+- Validação aprovada: treino desde 2018-01-01, walk-forward desde 2020-01, MESMO holdout do Ger40 (2026-04-01 a 2026-10-16:
+  6.527 candles, margem de 95% de ±1,21 ponto num acerto de 50%). 97.295 candles de 2018-01 a 2026-03.
+- Bronze `bronze_usa500_m30`: 114.101 candles de 2017-04-03 a 2026-12-14, 0 duplicados, 0 OHLC inconsistente; agregado por
+  hora = `bronze_usa500_h1` em todos os campos (55.953 horas comparadas, diferença zero). Buracos no pregão: 426 até
+  2017-05-03 (falta um candle em cada hora) e só 6 depois (os maiores: 2020-03-18, 7,5 h; 2025-11-28, 11 h).
+- Pregão: 46 candles por dia, 00:00 às 23:00 do servidor (último = 22:30), pausa de 1 h às 17h de Nova York. Nas ~4 semanas
+  por ano em que só os EUA já mudaram de horário a pausa é das 22:00 às 23:00 e o mercado reabre no domingo às 23:00 (33
+  domingos). `data.session_timezone = "America/New_York"` (`quality.session_day`) faz o relatório de qualidade separar essa
+  pausa de um buraco.
+- Validade: `mesma_semana` com a semana de DOMINGO a SÁBADO desde 2026-12-14 (`comparable`, `W-SAT`; antes segunda a domingo,
+  que aceitaria sexta -> domingo 23:00 em 31 / 62 / 62 candles). Valem 99,56% / 99,12% / 98,67% dos candles de 2018-01 a
+  2026-03 em n = 1 / 2 / 3. O Ger40 não tem candle no domingo: nenhum candle dele mudou (conferido).
+- Custo: spread mediano US$ 0,45 x amplitude mediana US$ 9,54 no último ano (0,05; 23 points até 2025-10, 40 a 80 depois);
+  breakeven aproximado 53,7% / 52,6% / 52,1% (n = 1 / 2 / 3). Swap em juros ao ano (modo 5 do MT5): compra −7,15%, venda
+  +1,15%, só para operação aberta na pausa diária. tick_volume mudou de patamar em 2025-10 (mediana mensal 681 a 1.222 de
+  2025-06 a 09; 1.662 a 11.046 depois).
+- Sinal antes do holdout (2018-01 a 2026-03): autocorrelação da amplitude em % do preço 0,71 / 0,65 / 0,61 (t+1..t+3; mesma
+  hora do dia anterior 0,62); do retorno −0,008 / −0,004 / −0,014 (margem 0,006); taxa de alta 0,517 / 0,524 / 0,530.
+- Laboratório da fase 2 (2026-12-14; MLflow `usa500_m30_laboratorio`; avaliado em 2024-04..2026-03; holdout NÃO usado):
+  `candle_n123` (LightGBM, 30 folds, calibrado K=6, Holm entre 6): o controle venceu as 4 linhas de base nas 9 saídas
+  (pinball média 0,02812 x `amplitude_hora` 0,03183, a melhor delas, e `amplitude_anterior` 0,03195). Critério da média:
+  passaram os 5 grupos juntos (0,02749, −2,2%), `barras` (0,02756, −2,0%), `diario` (−1,2%) e `swings` (−0,5%);
+  `micro_canais` (+0,0%) e `pullbacks` (p = 0,136) NÃO. Os 5 juntos x `barras` sozinho: −0,00007, p = 0,052 (sem
+  significância; melhor em 16 de 24 meses). Os 5 juntos x `amplitude_hora`: melhor nos 24 meses (−3,6% a −24,9%); faixa de
+  80% com 79,5–80,0% dentro; erro médio da mediana em t+1 US$ 3,04 (máxima) e 3,34 (mínima) x 3,33 e 3,61.
+  Direção (RF sem peso, 24 folds, só o conjunto base): NÃO venceu: log-loss média 0,69198 x persistência 0,69179 e taxa
+  constante 0,69182 (nenhuma diferença significativa), AUC 0,506; acerto 52,0% / 52,4% / 53,1% = apostar sempre em alta
+  (52,0% / 52,5% / 53,3%); 10% mais confiantes 53,6% / 53,4% / 53,1% x breakeven 54,5% / 54,3% / 53,5% (sem o swap).
+- Fase 3 (OK do usuário em 2026-12-14). Regras FIXADAS ANTES de rodar. Faixas: walk-forward completo (75 folds, 2020-01 a
+  2026-03, calibrado K=6, avaliado desde 2020-07) com controle, `barras` e os 5 grupos juntos (só os dois melhores do
+  laboratório); concorre quem passar no critério da média contra o controle (Holm entre os 2); os 5 juntos só ganham se forem
+  significativamente melhores que `barras` sozinho na perda média (p < 0,05), senão fica `barras`; se nenhum passar, o
+  controle. Só o escolhido vai ao holdout, UMA vez. Direção: grade completa (36 combinações), menor log-loss média vence, e
+  UM holdout com um treino só (como Ger40 e BTC).
+- Fase 3, faixas (2026-12-14 e 15). Walk-forward completo (avaliado 2020-07..2026-03, 69 meses): controle 0,03087, `barras`
+  0,03028, os 5 juntos 0,03025, melhor linha de base `amplitude_hora` 0,03384; os dois grupos passaram no critério da média
+  (9/9 saídas melhores que o controle). Os 5 juntos x `barras`: −0,00003, p = 0,122 (melhores em 43 de 69 meses) -> pela regra,
+  `barras`: −10,5% x `amplitude_hora` (melhor nos 69 meses e em todos os anos, −6,7% a −15,2%) e −1,9% x controle (69/69
+  meses); faixa de 80% com 79,8–80,4% dentro. HOLDOUT `barras` (UMA vez, run `holdout_candle_n123_barras_20261215-0030`,
+  `stage = holdout_grupos`, 4 h com a direção rodando ao lado): APROVADO — pinball média 0,02356 x `amplitude_hora` 0,02601
+  (−9,4%), `amplitude_anterior` 0,02714, `amplitude_media` 0,02784, `quantil_constante` 0,02899: as 9 saídas x 4 linhas de
+  base com significância (36/36) e x controle 0,02398 (−1,8%, 9/9 saídas, p <= 0,006). Faixa de 80% com 79,8–81,5% dentro.
+  Por mês x melhor linha de base: 61 de 63 mês x saída melhores (2026-09: mínima de t+2 empatada, mínima de t+3 0,6% pior).
+- Fase 3, direção (MLflow `usa500_m30_baselines`, 36 combinações, 75 folds, 7h17): vencedor `random_forest__half_life_48m`
+  0,69198 x `persistencia__window_48m` 0,69203 e `taxa_constante__sem_peso` 0,69205, nenhuma diferença significativa (AUC
+  0,513); prevê alta em 78,5% / 87,2% / 91,2% dos candles (p de 0,29 a 0,72); LightGBM 0,6952 a 0,7256 (todos piores que os
+  métodos simples). HOLDOUT (UMA vez, treino só até 2026-03): 0,69134 x persistência 0,69137 e taxa constante 0,69147, nenhum
+  horizonte significativo; acerto 51,9% / 52,5% / 54,0% x sempre alta 51,1% / 52,9% / 54,2%; nenhuma faixa de confiança com
+  lucro comprovado depois do spread. Registrado `usa500_m30_direction` v1 `challenger` (treinado até 2026-10-16 22:30,
+  `vence_todas_linhas_de_base` = False).
+- Fase 4, app (2026-12-16, OK do usuário). `usa500_m30_candle` v1 (`registrar_alvo.bat --alvo candle_n123 --grupos barras
+  --instrumento usa500_m30`, 7 min; run `registro_candle_n123_20261216-2103`; treinado até 2026-10-16 22:00, calibração 2026-05
+  a 2026-10, 9/9 saídas aprovadas, tag `grupos = barras`) e `usa500_m30_direction` v1 PROMOVIDAS a champion
+  (`live.direction_model = true`, `live.candle_model = "usa500_m30_candle"`; `performance.baseline` = `persistencia__window_48m`,
+  `retrain.baseline_rivals` = os 2 ingênuos do walk-forward; `close_by_clock` e `features_lookback` = 500 herdados de [live]).
+  Ao vivo x treino em 366 candles de 2026-10-19 a 12-14 (amostra + 1º candle de cada dia + 30 maiores `bar_ema_gap_bars`):
+  features e faixas com diferença 0, direção 3,3e-16; 42 ms por leitura. Direção NÃO é regra simples (prevê baixa às vezes):
+  setas no gráfico, como no Ger40, com o rodapé "só para acompanhar".
+  Fim da semana no relógio do PREGÃO (`FridayClose.timezones`, `candle_predictions.session_clock`, a partir de
+  `data.session_timezone`): no servidor a sexta do Usa500 termina às 22:30, mas às 21:30 nas semanas em que só os EUA já
+  mudaram de horário (31 sextas desde 2018); em Nova York, sempre às 16:30. Com o horário do servidor, essas sextas mostrariam
+  155 candle x saída da semana seguinte e preveriam o candle das 21:30. Ger40, BTC e GOLD sem `session_timezone`: nada muda.
+  Noites reais repetidas (2026-03-02..04-03 e 10-19..12-11; último candle antes de cada pausa): segunda a quinta previstas na
+  hora (22:30: 35 de 35; 21:30 nas semanas de horário diferente: 16 de 16); sextas sem previsão (22:30: 7; 21:30: 4); pregões
+  encurtados por feriado (sexta 15:00 e 19:00, quinta 18:30) previstos (os de sexta terminam "sem resultado").
+  App de teste (cópia do banco, 2026-12-17 01:06 do servidor): previsões ao vivo do candle das 00:30; Desempenho (9 semanas,
+  1.956 candles): direção "Atenção" (acerta mais que o chute só em +2), faixas "Indo bem" (77–78% dentro; erro −13% / −8% /
+  −6% x `amplitude_hora`); sem rolagem em 1366x768; 0 erros na página.
+  Retreino ensaiado em 2026-12-16 numa CÓPIA do MLflow (porta 5001; nada registrado de verdade; `retrain --sem-atualizar
+  --instrumento usa500_m30`, 1 h; 24 meses, 2024-12 a 2026-11; bronze até 2026-12-14 15:00): direção 0,69242 x persistência
+  0,69230 e taxa constante 0,69233 (nenhum horizonte significativo: não vence); faixas (calibradas, avaliadas de 2025-06)
+  0,02538 x `amplitude_hora` 0,02799 (−9,3%), as 36 comparações significativas, 80,3% dentro da faixa. A simulação de limpeza
+  aponta o cache do walk-forward da direção (36 arquivos, 463,9 MB) como apagável (holdout já rodou).
+
 ## Modelagem e validação
 - Ordem: linhas de base (ingênua, RandomForest, LightGBM) → PyTorch multi-saída
   (LSTM/GRU, uma saída sigmoide por horizonte). CPU.
@@ -268,7 +349,8 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   2026-10-31: `candle_n123` + os 5 grupos do próprio ativo aprovado no holdout; direção registrada como
   `btcusd_m5_direction` v1 `challenger`); M4 = registro do formato do candle, app e retreino, FEITA em 2026-12-10: `btcusd_m5_candle` v1 e `btcusd_m5_direction`
   v1 champions no app; depois do 1º retreino, as duas v2 champions).
-  GOLD D1 (`[instruments.gold_d1]`; fases 1 a 4 feitas em 2026-12-13 e 14): ver "Fatos dos dados do GOLD D1". Candle diário no app: só a data, sem
+  GOLD D1 (`[instruments.gold_d1]`; fases 1 a 4 feitas em 2026-12-13 e 14): ver "Fatos dos dados do GOLD D1". Usa500 M30
+  (`[instruments.usa500_m30]`; fases 1 a 4 feitas de 2026-12-14 a 16): ver "Fatos dos dados do Usa500 M30". Candle diário no app: só a data, sem
   hora (`daily()` em `app.js`), horizontes em dias; ativo sem nenhum modelo: painel e guia Desempenho dizem isso, sem aviso
   de falha, e o log fica oculto.
 - MLflow: `scripts\start_mlflow.bat` → UI em http://localhost:5000 (Ctrl+C para parar).
@@ -362,7 +444,7 @@ Laboratório de features e de alvos · 7 Formato do candle (7a registro + app, 7
   com até 3 faixas (t+1..t+3) nas posições dos candles, rótulos máx/mín no eixo só de t+1, "Faixas anteriores"
   só de t+1; bloco "Previsão" do painel (máxima/mínima/amplitude de t+1..t+3); caixa flutuante sob o cursor com as
   faixas previstas 1, 2 e 3 candles antes. Saídas que cairiam na semana seguinte ficam ocultas (`valido`; `FridayClose` = horário mais comum do
-  último candle de sexta na bronze + duração do candle: Ger40 21h, BTC 22:55; t+n é da semana seguinte se o candle + n x
+  último candle de sexta na bronze + duração do candle: Ger40 21h, BTC 22:55, Usa500 16:30 de Nova York (relógio do pregão); t+n é da semana seguinte se o candle + n x
   duração passa desse horário; até 2026-12-10 só em horas inteiras). Guia Desempenho com seletor de candle (cor = componente). Retreino usa o alvo do
   champion (tag `alvo`) e herda a aprovação por saída.
 - Registro de alvos (etapa 7a, MLflow rodando): `scripts\registrar_alvo.bat --alvo candle_n1`

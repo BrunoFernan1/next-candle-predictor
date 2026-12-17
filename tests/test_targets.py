@@ -290,7 +290,9 @@ def test_consecutive_rule_skips_pauses_and_gaps_but_not_the_week_boundary(consec
         assert horizon_rule() == "mesma_semana"
         g1 = future_close(df, 1)
         assert g1[at[ts("2026-10-23 22:55")]] == df["close"][at[ts("2026-10-24 09:00")]]
-        assert np.isnan(g1[at[ts("2026-10-25 23:55")]])
+        saturday = df["datetime"][df["datetime"].dt.weekday == 5].max()
+        assert np.isnan(g1[at[saturday]])                             # a semana vai de domingo a sábado (2026-12-14)
+        assert g1[at[ts("2026-10-25 23:55")]] == df["close"][at[ts("2026-10-26 00:00")]]
 
 
 def test_unknown_horizon_rule_is_refused(monkeypatch):
@@ -313,3 +315,27 @@ def test_seasonal_reference_uses_the_same_time_slot_in_m5():
         prev = [df.index[df["datetime"] == t - pd.Timedelta(days=d)][0] for d in (1, 2)]
         assert out[df.index[df["datetime"] == t][0]] == pytest.approx(amp[prev].mean())
     assert out[df["datetime"] < "2026-10-22"].isna().all()                       # só 1 dia antes: sem referência
+
+
+def test_sunday_reopening_belongs_to_the_week_that_starts():
+    """Usa500: nas semanas em que só os EUA já mudaram de horário, o pregão fecha na sexta às 22:00 e reabre no domingo às
+    23:00. Sexta -> domingo atravessa o fim de semana (sem alvo); domingo -> segunda é o mesmo pregão (vale)."""
+    from ncp.features.target import comparable
+
+    config.instrument_settings.cache_clear()
+    dt = pd.Series([*pd.date_range("2026-03-13 20:30", "2026-03-13 21:30", freq="30min"),
+                    *pd.date_range("2026-03-15 23:00", "2026-03-16 01:00", freq="30min")])
+    with use_instrument("usa500_m30"):
+        one, three = (comparable(pd.DataFrame({"datetime": dt}), n).tolist() for n in (1, 3))
+    assert one == [True, True, False, True, True, True, True, False]
+    assert three == [False, False, False, True, True, False, False, False]
+
+
+def test_usa500_candle_target_matches_the_other_instruments():
+    config.instrument_settings.cache_clear()
+    with use_instrument("usa500_m30"):
+        mine = target_spec("candle_n123")
+        name = get_settings()["targets"]["candle_n123"]["registered_model_name"]
+    with use_instrument("btcusd_m5"):
+        assert mine == target_spec("candle_n123")
+    assert name == "usa500_m30_candle"
