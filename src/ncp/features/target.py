@@ -2,8 +2,9 @@
 
 Fica vazio (NaN) quando t+n não existe ainda ou não pode ser comparado a t pela regra `target.horizon_rule` do
 instrumento (vale para todas as famílias):
-- `mesma_semana` (Ger40): t+n na mesma semana (segunda a domingo) que t — o gap do fim de semana é outro
-  fenômeno. A pausa noturna é mantida.
+- `mesma_semana` (Ger40, Usa500 M30): t+n na mesma semana que t — o gap do fim de semana é outro fenômeno. A pausa
+  noturna é mantida. A semana vai de domingo a sábado (2026-12-14): nas ~4 semanas por ano em que só os EUA já mudaram
+  de horário o Usa500 reabre no domingo às 23h, e esse candle é da semana que começa (o Ger40 não tem candle no domingo).
 - `consecutivos` (BTCUSD M5, aprovada em 2026-10-26): t+n exatamente n candles do tempo gráfico depois de t, sem
   pausa nem buraco no meio (o BTC negocia no fim de semana, mas para de sexta 23h a sábado 09h).
 - `pregoes_seguidos` (GOLD D1, aprovada em 2026-12-13): t+n é o n-ésimo candle seguinte, mesmo depois do fim de semana
@@ -84,7 +85,7 @@ def comparable(df: pd.DataFrame, n: int) -> pd.Series:
     if rule == CONSECUTIVE:
         step = pd.Timedelta(hours=timeframe_hours(get_settings()["market"]["timeframe"]))
         return (dt.shift(-n) - dt) == n * step
-    week = dt.dt.to_period("W-SUN")
+    week = dt.dt.to_period("W-SAT")
     return week.shift(-n) == week
 
 

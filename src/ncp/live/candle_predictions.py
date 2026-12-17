@@ -15,43 +15,69 @@ import numpy as np
 import pandas as pd
 import sqlalchemy
 
+from ncp.config import get_settings
 from ncp.features.target import SESSIONS, TargetSpec, horizon_rule, target_column
 
 STATUS_PENDING, STATUS_DONE, STATUS_NO_TARGET = "pendente", "resolvido", "sem_target"
 
 
 class FridayClose(NamedTuple):
-    """Fim da semana de negociação: horário do último candle das sextas (desde a meia-noite) e duração do candle."""
+    """Fim da semana de negociação: horário do último candle das sextas (desde a meia-noite) e duração do candle.
+    `timezones` = (fuso do servidor, fuso do pregão) quando o pregão segue outro fuso (`data.session_timezone`; Usa500 M30:
+    Nova York): o horário é medido e comparado no relógio do pregão, porque no do servidor a sexta do Usa500 termina 1 h
+    antes (último candle 21:30, não 22:30) nas ~4 semanas por ano em que só os EUA já mudaram de horário (2026-12-15)."""
     last_candle: pd.Timedelta
     step: pd.Timedelta
+    timezones: tuple[str, str] | None = None
 
 
-def friday_close(bronze_df: pd.DataFrame, step: pd.Timedelta) -> FridayClose | None:
+def session_timezones() -> tuple[str, str] | None:
+    """(fuso do servidor, fuso do pregão) do instrumento atual, ou None se o pregão segue o relógio do servidor."""
+    s = get_settings()
+    session = s["data"].get("session_timezone")
+    return (s["market"]["server_timezone"], session) if session else None
+
+
+def session_clock(dt, timezones: tuple[str, str] | None):
+    """Datas do servidor (Timestamp ou Series, sem fuso) no relógio do pregão, sem fuso; sem `timezones`, as mesmas."""
+    if timezones is None:
+        return dt
+    server, session = timezones
+    if isinstance(dt, pd.Timestamp):
+        return dt.tz_localize(server, ambiguous=False, nonexistent="shift_forward").tz_convert(session).tz_localize(None)
+    return dt.dt.tz_localize(server, ambiguous=False, nonexistent="shift_forward").dt.tz_convert(session).dt.tz_localize(None)
+
+
+def friday_close(bronze_df: pd.DataFrame, step: pd.Timedelta,
+                 timezones: tuple[str, str] | None = None) -> FridayClose | None:
     """Horário do último candle das sextas, o mais frequente na base (Ger40: 21h em 389 de 390 sextas, medido em
-    2026-10-24)."""
-    dt = pd.to_datetime(bronze_df["datetime"])
+    2026-10-24; Usa500 M30: 16:30 de Nova York)."""
+    dt = session_clock(pd.to_datetime(bronze_df["datetime"]), timezones)
     fri = dt[dt.dt.weekday == 4]
     if fri.empty:
         return None
     last = fri.groupby(fri.dt.date).max()
-    return FridayClose((last - last.dt.normalize()).mode().iloc[0], step)
+    return FridayClose((last - last.dt.normalize()).mode().iloc[0], step, timezones)
 
 
 def friday_close_of_table(engine: sqlalchemy.Engine, table: str, step: pd.Timedelta) -> FridayClose | None:
     """friday_close lendo da bronze só os candles de sexta (no SQL): no BTCUSD M5, 0,5 s em vez dos 5,7 s da bronze
     inteira (medido em 2026-12-11). Mesmo resultado (as datas são gravadas como 'AAAA-MM-DD HH:MM:SS'). None na regra
-    `pregoes_seguidos` (GOLD D1): lá a previsão de sexta vale para a semana seguinte e nada é ocultado."""
+    `pregoes_seguidos` (GOLD D1): lá a previsão de sexta vale para a semana seguinte e nada é ocultado. Com o pregão em outro
+    fuso, a sexta dele cabe na sexta do servidor quando o servidor está adiantado (Usa500: Nova York + 5 ou 6 h)."""
     if horizon_rule() == SESSIONS:
         return None
     df = pd.read_sql(f"SELECT datetime FROM {table} WHERE strftime('%w', datetime) = '5'", engine)
-    return friday_close(df, step)
+    return friday_close(df, step, session_timezones())
 
 
 def crosses_weekend(candle_dt: pd.Timestamp, n: int, friday: FridayClose | None) -> bool:
     """O candle t+n cairia depois do último candle de sexta (na semana seguinte)? Só a sexta importa; pausas raras
     (ex.: feriados do BTCUSD) viram `sem_target` na resolução."""
-    return (friday is not None and candle_dt.weekday() == 4
-            and candle_dt + n * friday.step > candle_dt.normalize() + friday.last_candle)
+    if friday is None:
+        return False
+    local = session_clock(pd.Timestamp(candle_dt), friday.timezones)
+    return local.weekday() == 4 and local + n * friday.step > local.normalize() + friday.last_candle
 
 
 def candle_table(symbol: str, timeframe: str, target: str) -> str:

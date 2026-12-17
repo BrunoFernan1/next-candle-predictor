@@ -258,9 +258,51 @@ def test_app_serves_the_daily_instrument_without_models(tmp_path, monkeypatch):
     with TestClient(create_app(start_feed=False, model=fake_model(), engine=engine)) as client:
         meta = client.get("/api/meta?instrumento=gold_d1").json()
         assert (meta["symbol"], meta["timeframe"], meta["timeframe_minutes"]) == ("GOLD", "D1", 1440)
-        assert [i["nome"] for i in meta["instrumentos"]] == ["ger40_h1", "btcusd_m5", "gold_d1"]
+        assert [i["nome"] for i in meta["instrumentos"]] == ["ger40_h1", "btcusd_m5", "gold_d1", "usa500_m30"]
         bars = client.get("/api/candles?instrumento=gold_d1").json()["candles"]
         assert len(bars) == 500 and bars[-1]["time"] == "2026-12-11 00:00:00" and bars[-1]["ema"] and bars[-1]["sma"]
         assert client.get("/api/structure?instrumento=gold_d1").status_code == 200
         for route in ("performance", "shape_performance"):
             assert client.get(f"/api/{route}?instrumento=gold_d1").json()["disabled"] is True
+
+
+# ------------------------------------------------------------------ Usa500 M30 (configuração real)
+def test_usa500_m30_is_configured_without_touching_the_others():
+    from ncp.data import update
+
+    config.instrument_settings.cache_clear()
+    s, ger = instrument_settings("usa500_m30"), instrument_settings("ger40_h1")
+    assert (s["market"]["symbol"], s["market"]["timeframe"], s["market"]["train_start"]) == ("Usa500", "M30", "2018-01-01")
+    assert s["validation"]["walk_forward_start"] == "2020-01"
+    assert [s["validation"][k] for k in ("holdout_start", "holdout_end")] == ["2026-04-01", "2026-10-16"]
+    assert s["live"]["direction_model"] is True and s["live"]["candle_model"] == "usa500_m30_candle"   # fase 4
+    assert s["live"]["close_by_clock"] is True and s["live"]["features_lookback"] == ger["live"]["features_lookback"]
+    assert s["data"]["session_timezone"] == "America/New_York"
+    assert not {s["performance"]["baseline"], *s["retrain"]["baseline_rivals"]} & {ger["performance"]["baseline"]}
+    assert "session_timezone" not in ger["data"] and ger["market"]["symbol"] == "Ger40"
+    names = [instrument_settings(i)["mlflow"]["registered_model_name"] for i in instruments()]
+    assert len(set(names)) == len(names) == 4
+    with use_instrument("usa500_m30"):
+        assert update.targets() == [("Usa500", "M30")]               # só a própria bronze
+
+
+def test_app_serves_usa500_next_to_the_others(tmp_path, monkeypatch):
+    config.instrument_settings.cache_clear()
+    live = instrument_settings("usa500_m30")["live"]                # como nas fases 1 a 3: ativo sem nenhum modelo
+    monkeypatch.setitem(live, "direction_model", False)
+    monkeypatch.setitem(live, "candle_model", "")
+    engine = sqlalchemy.create_engine(f"sqlite:///{(tmp_path / 'app.db').as_posix()}")
+    days = pd.date_range("2026-11-02", "2026-12-11 22:30", freq="30min")
+    days = days[(days.weekday < 5) & (days.hour < 23)]
+    i = pd.Series(range(len(days)), dtype="float64")
+    bars = pd.DataFrame({"datetime": days, "open": 100 + i, "high": 110 + i, "low": 90 + i, "close": 105 + i,
+                         "tick_volume": 1000, "spread": 45, "real_volume": 0})
+    bronze.ensure_table(engine, "bronze_usa500_m30")
+    bronze.upsert(engine, "bronze_usa500_m30", bars, "Usa500", "M30")
+    with TestClient(create_app(start_feed=False, model=fake_model(), engine=engine)) as client:
+        meta = client.get("/api/meta?instrumento=usa500_m30").json()
+        assert (meta["symbol"], meta["timeframe"], meta["timeframe_minutes"]) == ("Usa500", "M30", 30)
+        got = client.get("/api/candles?instrumento=usa500_m30").json()["candles"]
+        assert got[-1]["time"] == "2026-12-11 22:30:00" and got[-1]["ema"] and got[-1]["sma"]
+        status = client.get("/api/status?instrumento=usa500_m30").json()
+        assert status["model"]["disabled"] is True and status["candle_model"]["disabled"] is True

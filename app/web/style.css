@@ -136,7 +136,7 @@ button { font: inherit; }
   padding: 10px 12px; font-size: 13px;
 }
 .status-pop { right: 0; width: 360px; }
-.restart-btn { background: var(--surface); padding: 6px 12px; border-radius: 999px; font-size: 13px; }
+.restart-btn { background: var(--surface); padding: 6px 12px; border-radius: 999px; font-size: 13px; white-space: nowrap; }
 .restart-btn:disabled { opacity: 0.5; cursor: default; }
 .restart-pop { right: 0; width: 240px; }
 .restart-q { margin: 0; color: var(--text-primary); font-weight: 600; }

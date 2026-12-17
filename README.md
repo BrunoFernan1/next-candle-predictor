@@ -112,7 +112,7 @@ flowchart LR
 ## Requisitos
 
 - **Windows** 10 ou 11: a biblioteca `MetaTrader5` só funciona no Windows.
-- **Terminal MetaTrader 5** aberto e conectado, com os símbolos `Ger40`, `BTCUSD` e `GOLD`. Para carregar o histórico longo do M5,
+- **Terminal MetaTrader 5** aberto e conectado, com os símbolos `Ger40`, `BTCUSD`, `GOLD` e `Usa500`. Para carregar o histórico longo do M5,
   ajuste "Máx. barras no gráfico" e reinicie o MT5.
 - **Python 3.13**.
 - Só CPU: o PyTorch é instalado na versão para CPU.
@@ -135,7 +135,8 @@ O `.env` guarda o endereço do MLflow (`MLFLOW_TRACKING_URI=http://127.0.0.1:500
 ## Uso
 
 Todos os scripts ficam em `scripts\` e aceitam `--instrumento <nome>` (sem a opção = Ger40 H1). Exemplo:
-`scripts\update_data.bat --instrumento btcusd_m5` (o mesmo vale para `gold_d1`, o GOLD diário).
+`scripts\update_data.bat --instrumento btcusd_m5` (o mesmo vale para `gold_d1`, o GOLD diário, e
+`usa500_m30`, o Usa500 de 30 minutos).
 
 ### 1. Dados
 
